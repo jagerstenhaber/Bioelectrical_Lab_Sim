@@ -954,11 +954,10 @@ export function buildPresetCircuit(presetId, { elvisMode = false, generateId } =
       //   Bottom pins (rotated to col j, strip f..j):
       //     A0      -> h5  (strip f5..j5)
       //     GND_BOT -> h15 (strip f15..j15)
-      //     VIN     -> h16 (strip f16..j16)
+      //   Nano is USB-powered and shares common ground with ELVIS (consistent with arduino-emg-fir).
       //   ELVIS AO 0 (ELV_31A) -> Nano A0 (j5), and ELVIS AO 0 (ELV_31B) -> ELVIS AI 0+ (ELV_1A)
       //   ELVIS AI 0- (ELV_2A) -> ELVIS AIGND (ELV_18A)
       //   Nano GND_BOT (j15) -> ELVIS GROUND (ELV_53A)
-      //   Nano VIN (j16) -> ELVIS +5V (ELV_54A)
       const placedParts = [
         {
           id: genId('arduino-nano'),
@@ -972,8 +971,7 @@ export function buildPresetCircuit(presetId, { elvisMode = false, generateId } =
         { id: genId('wire'), holeA: 'ELV_31A', holeB: 'j5', color: '#22c55e', colorName: 'Green' },
         { id: genId('wire'), holeA: 'ELV_31B', holeB: 'ELV_1A', color: '#eab308', colorName: 'Yellow' },
         { id: genId('wire'), holeA: 'ELV_2A', holeB: 'ELV_18A', color: '#1e293b', colorName: 'Black' },
-        { id: genId('wire'), holeA: 'j15', holeB: 'ELV_53A', color: '#1e293b', colorName: 'Black' },
-        { id: genId('wire'), holeA: 'j16', holeB: 'ELV_54A', color: '#ef4444', colorName: 'Red' }
+        { id: genId('wire'), holeA: 'j15', holeB: 'ELV_53A', color: '#1e293b', colorName: 'Black' }
       ];
 
       return {

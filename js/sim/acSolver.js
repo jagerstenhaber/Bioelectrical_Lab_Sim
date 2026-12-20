@@ -6,6 +6,7 @@ import {
   buildNodeIndexMap,
   buildStripToNetMap,
   collectActiveNets,
+  computeInAmpAcGain,
   computeNonFloatingNets,
   computeOpAmpAcGain,
   createDefaultSimConfig,
@@ -157,6 +158,7 @@ function makeInvalidResult(powered, reason, bode) {
     passbandGainDb: null,
     minGainDb: null,
     cutoffs: [],
+    cutoffHz: null,
     startFreqHz: bode.startFreqHz,
     stopFreqHz: bode.stopFreqHz
   };
@@ -227,6 +229,8 @@ export function solveBodeSweep({
       d.state = dcOp.pulseOxResult?.redLit ? 'on' : 'off';
     } else if (d.isPulseOxLed === 'ir') {
       d.state = dcOp.pulseOxResult?.irLit ? 'on' : 'off';
+    } else if (d.isPulseOxPd) {
+      d.state = dcOp.pulseOxResult?.pdForwardBiased ? 'on' : 'off';
     } else {
       const res = dcOp.partResults?.get(d.inst.id);
       d.state = res?.conducting ? 'on' : 'off';
@@ -237,12 +241,17 @@ export function solveBodeSweep({
     op.powered = Boolean(res?.powered);
     op.vVcc = res?.vVcc ?? null;
     op.vGnd = res?.vGnd ?? null;
+    for (const st of op.stages) {
+      const stRes = res?.stages?.find((s) => s.stage === st.stage);
+      st.state = stRes?.state || 'linear';
+    }
   }
   for (const ia of elements.inamps) {
     const res = dcOp.partResults?.get(ia.inst.id);
     ia.powered = Boolean(res?.powered);
     ia.vVsP = res?.vVsP ?? null;
     ia.vVsN = res?.vVsN ?? null;
+    ia.state = res?.state || 'linear';
   }
 
   // 4. Resolve Bode stimulus net (ELV_33A if elvisMode & wired, or config.fgen.probeHole)
@@ -488,12 +497,16 @@ export function solveBodeSweep({
       stampComplexAdmittance(ArBase, Ai, idxP, idxN, gInIc, 0);
       if (idxO != null && idxP != null && idxN != null) {
         ArBase[idxO][idxO] += gOutIc;
-        activeOpAmpStages.push({ op, idxP, idxN, idxO });
+        // Rail-saturated stage holds DC clamp through R_IC_OUT -> zero small-signal AC gain
+        if (st.state === 'linear') {
+          activeOpAmpStages.push({ op, idxP, idxN, idxO });
+        }
       }
     }
   }
 
-  // Powered AD620 In-Amps (input impedance + linear VCVS on complex phasor V = xr + j*xi)
+  // Powered AD620 In-Amps (input impedance + frequency-dependent single-pole VCVS G(j*omega))
+  const activeInAmps = [];
   for (const ia of elements.inamps) {
     if (!ia.powered) continue;
     const idxP = netIndex.get(ia.netInP);
@@ -505,10 +518,12 @@ export function solveBodeSweep({
     stampComplexAdmittance(ArBase, Ai, idxP, idxN, gInIc, 0);
     if (idxO != null && idxP != null && idxN != null) {
       ArBase[idxO][idxO] += gOutIc;
-      ArBase[idxO][idxP] -= gOutIc * ia.gain;
-      ArBase[idxO][idxN] += gOutIc * ia.gain;
-      if (refConnected) {
-        ArBase[idxO][idxRef] -= gOutIc;
+      // Rail-saturated AD620 holds DC clamp through R_IC_OUT -> zero small-signal AC gain
+      if (ia.state === 'linear') {
+        activeInAmps.push({ ia, idxP, idxN, idxO });
+        if (refConnected) {
+          ArBase[idxO][idxRef] -= gOutIc;
+        }
       }
     }
   }
@@ -524,7 +539,8 @@ export function solveBodeSweep({
 
   const magDb = new Array(numPoints);
   const phaseDeg = new Array(numPoints);
-  const Ar = activeOpAmpStages.length > 0 ? createZeroMatrix(n) : null;
+  const hasFreqDepIc = activeOpAmpStages.length > 0 || activeInAmps.length > 0;
+  const Ar = hasFreqDepIc ? createZeroMatrix(n) : null;
 
   // 7. Frequency sweep
   for (let k = 0; k < numPoints; k++) {
@@ -536,7 +552,7 @@ export function solveBodeSweep({
     }
 
     let ArStep = ArBase;
-    if (activeOpAmpStages.length > 0) {
+    if (hasFreqDepIc) {
       for (let i = 0; i < n; i++) {
         Ar[i].set(ArBase[i]);
       }
@@ -549,6 +565,15 @@ export function solveBodeSweep({
         ArStep[st.idxO][st.idxN] += gReal;
         Ai[st.idxO][st.idxP] -= gImag;
         Ai[st.idxO][st.idxN] += gImag;
+      }
+      for (const entry of activeInAmps) {
+        const { real: aReal, imag: aImag } = computeInAmpAcGain(entry.ia, f);
+        const gReal = gOutIc * aReal;
+        const gImag = gOutIc * aImag;
+        ArStep[entry.idxO][entry.idxP] -= gReal;
+        ArStep[entry.idxO][entry.idxN] += gReal;
+        Ai[entry.idxO][entry.idxP] -= gImag;
+        Ai[entry.idxO][entry.idxN] += gImag;
       }
     }
 
@@ -619,6 +644,7 @@ export function solveBodeSweep({
     passbandGainDb,
     minGainDb,
     cutoffs,
+    cutoffHz: cutoffs.length > 0 ? cutoffs[0].freqHz : null,
     startFreqHz: bode.startFreqHz,
     stopFreqHz: bode.stopFreqHz
   };

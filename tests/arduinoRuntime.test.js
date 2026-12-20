@@ -629,3 +629,79 @@ test('13. C++ fidelity & perf: static local persistence, BIN/OCT/DEC/HEX, multi-
   // 1st digitalWrite(13, HIGH) -> 1 change; subsequent digitalWrite(13, HIGH) calls -> 0
   assert.equal(d13ChangeCount, 2, `Expected exactly 2 D13 pin changes, got ${d13ChangeCount}`);
 });
+
+test('14. Nested casts, in-place bit macros, integer truncation, INPUT_PULLUP digitalWrite, analogRead guard, and Serial.read byte', async () => {
+  const runner = createArduinoRunner({
+    clockScale: 20,
+    readPinVoltage: (pinId) => (pinId === 'A0' ? 2.5 : 0)
+  });
+  runner.sendSerialInput('A');
+
+  const sketch = `
+    void setup() {
+      Serial.begin(9600);
+
+      int a = 120, b = 10;
+      byte wrapped = (byte)((a + b) * 2); // 260 & 0xFF = 4
+      Serial.println(wrapped);
+
+      int flags = 0;
+      bitSet(flags, 2);   // 4
+      bitWrite(flags, 3, 1); // 12
+      Serial.println(flags);
+      bitClear(flags, 2); // 8
+      Serial.println(flags);
+
+      int q = 5 / 2;
+      int f = 3.9;
+      byte ovf = 300;
+      static int s = 7 / 2;
+      Serial.println(q);
+      Serial.println(f);
+      Serial.println(ovf);
+      Serial.println(s);
+
+      digitalWrite(2, HIGH);  // INPUT -> INPUT_PULLUP
+      digitalWrite(13, HIGH); // INPUT -> INPUT_PULLUP (must NOT light ledBuiltIn)
+
+      Serial.println(analogRead(13)); // invalid pin -> 0 + warning
+      Serial.println(analogRead(A0)); // valid -> ~512
+      Serial.println(analogRead(0));  // shorthand A0 -> ~512
+
+      Serial.println(Serial.read());  // 'A' -> 65
+      Serial.println(Serial.read());  // empty -> -1
+    }
+
+    void loop() {
+      while (true) {};
+    }
+  `;
+
+  const res = runner.start(sketch);
+  assert.equal(res.ok, true, res.error);
+  const done = await waitFor(() => runner.getState().serialLines.length >= 12);
+  const state = runner.getState();
+  runner.stop();
+  assert.equal(done, true);
+
+  assert.deepEqual(state.serialLines.slice(0, 12), [
+    '4',   // (byte)((120 + 10) * 2)
+    '12',  // bitSet(flags, 2) + bitWrite(flags, 3, 1)
+    '8',   // bitClear(flags, 2)
+    '2',   // int q = 5 / 2
+    '3',   // int f = 3.9
+    '44',  // byte ovf = 300
+    '3',   // static int s = 7 / 2
+    '0',   // analogRead(13) blocked
+    '512', // analogRead(A0)
+    '512', // analogRead(0)
+    '65',  // Serial.read() for 'A'
+    '-1'   // Serial.read() when empty
+  ]);
+  assert.equal(state.pinStates.D2.mode, 'INPUT_PULLUP');
+  assert.equal(state.pinStates.D2.voltage, 5);
+  assert.equal(state.pinStates.D13.mode, 'INPUT_PULLUP');
+  assert.equal(state.ledBuiltIn, false);
+  assert.ok(state.warnings.some((w) => /analogRead/i.test(w) && /D13/.test(w)));
+});
+

@@ -123,3 +123,29 @@ test('formatCursorDelta formats ΔT and 1/ΔT across ns, µs, ms, s, and invalid
     freqText: '---'
   });
 });
+
+test('computeAutoscale uses AC swing around vAvg and keeps triggerLevel at 0 V when AC-coupled', () => {
+  // Typical Pulse-Ox TIA signal: +2.5 V DC bias + 100 mVpp pulsatile AC (vMin=2.45, vMax=2.55)
+  const autoAc = computeAutoscale({
+    ch0Metrics: { vMin: 2.45, vMax: 2.55, vpp: 0.1, vAvg: 2.5, freqHz: 1.2 },
+    ch1Metrics: null,
+    fgenFreqHz: null,
+    ch0Coupling: 'AC'
+  });
+  assert.ok(
+    autoAc.ch0VoltsPerDiv <= 0.05,
+    `Expected fine AC scale <= 50 mV/div, got ${autoAc.ch0VoltsPerDiv} V/div`
+  );
+  assert.equal(autoAc.triggerLevel, 0);
+
+  // DC-coupled same signal still scales for the +2.55 V peak and triggers at vAvg
+  const autoDc = computeAutoscale({
+    ch0Metrics: { vMin: 2.45, vMax: 2.55, vpp: 0.1, vAvg: 2.5, freqHz: 1.2 },
+    ch1Metrics: null,
+    fgenFreqHz: null,
+    ch0Coupling: 'DC'
+  });
+  assert.ok(autoDc.ch0VoltsPerDiv >= 1);
+  assert.equal(autoDc.triggerLevel, 2.5);
+});
+

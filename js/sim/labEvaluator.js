@@ -524,14 +524,25 @@ export function evaluateLabCheck(check, ctx = {}, { stepId = 'step', manualCheck
     case 'bode-cutoff': {
       const minHz = normalizeOptionalNumber(check.minHz);
       const maxHz = normalizeOptionalNumber(check.maxHz);
-      const fc = bodeResult?.valid && Number.isFinite(bodeResult.cutoffHz) ? bodeResult.cutoffHz : null;
-      const passed = Boolean(simConfig?.powered && fc !== null && checkNumericBounds(fc, minHz, maxHz));
+      let cutoffList = [];
+      if (bodeResult?.valid) {
+        if (Array.isArray(bodeResult.cutoffs) && bodeResult.cutoffs.length > 0) {
+          cutoffList = bodeResult.cutoffs
+            .map((c) => (typeof c === 'number' ? c : c?.freqHz))
+            .filter((f) => Number.isFinite(f));
+        } else if (Number.isFinite(bodeResult.cutoffHz)) {
+          cutoffList = [bodeResult.cutoffHz];
+        }
+      }
+      const matchingFc = cutoffList.find((f) => checkNumericBounds(f, minHz, maxHz)) ?? null;
+      const displayFc = matchingFc ?? (cutoffList.length > 0 ? cutoffList[0] : null);
+      const passed = Boolean(simConfig?.powered && matchingFc !== null);
       return {
         ...base,
         passed,
         detail:
-          fc !== null
-            ? `Measured fc = ${formatRangeValue(fc, 'Hz')}`
+          displayFc !== null
+            ? `Measured fc = ${formatRangeValue(displayFc, 'Hz')}`
             : 'Open Bode Analyzer and sweep across your filter'
       };
     }
@@ -546,6 +557,14 @@ export function evaluateLabCheck(check, ctx = {}, { stepId = 'step', manualCheck
       const minRms = normalizeOptionalNumber(check.minRms);
       const maxRms = normalizeOptionalNumber(check.maxRms);
 
+      const rmsVal = Number.isFinite(metrics?.vRms)
+        ? metrics.vRms
+        : Number.isFinite(metrics?.rms)
+        ? metrics.rms
+        : Number.isFinite(metrics?.vRmsAc)
+        ? metrics.vRmsAc
+        : null;
+
       const hasMetrics = Boolean(metrics && Number.isFinite(metrics.vpp));
       let passed = Boolean(simConfig?.powered && hasMetrics);
       if (passed && (minVpp !== null || maxVpp !== null)) {
@@ -555,7 +574,7 @@ export function evaluateLabCheck(check, ctx = {}, { stepId = 'step', manualCheck
         passed = checkNumericBounds(metrics.freqHz, minFreqHz, maxFreqHz);
       }
       if (passed && (minRms !== null || maxRms !== null)) {
-        passed = checkNumericBounds(metrics.rms, minRms, maxRms);
+        passed = checkNumericBounds(rmsVal, minRms, maxRms);
       }
 
       const detail = hasMetrics

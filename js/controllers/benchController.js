@@ -473,7 +473,9 @@ export class BenchController {
           let auto = computeAutoscale({
             ch0Metrics: m0,
             ch1Metrics: m1,
-            fgenFreqHz: stimulusFreqHz
+            fgenFreqHz: stimulusFreqHz,
+            ch0Coupling: this.scopeState.ch0.coupling,
+            ch1Coupling: this.scopeState.ch1.coupling
           });
 
           if (this.scopeState.ch0.enabled) this.scopeState.ch0.voltsPerDiv = auto.ch0VoltsPerDiv;
@@ -491,7 +493,9 @@ export class BenchController {
             auto = computeAutoscale({
               ch0Metrics: m0,
               ch1Metrics: m1,
-              fgenFreqHz: stimulusFreqHz
+              fgenFreqHz: stimulusFreqHz,
+              ch0Coupling: this.scopeState.ch0.coupling,
+              ch1Coupling: this.scopeState.ch1.coupling
             });
             if (this.scopeState.ch0.enabled) this.scopeState.ch0.voltsPerDiv = auto.ch0VoltsPerDiv;
             if (this.scopeState.ch1.enabled) this.scopeState.ch1.voltsPerDiv = auto.ch1VoltsPerDiv;
@@ -688,6 +692,21 @@ export class BenchController {
     this.bodeState.inputProbeHole = null;
     this.bodeState.outputProbeHole = null;
     this.resetTransientAndBode();
+  }
+
+  resetForCleanBoard({ usbIsolatorEnabled = false } = {}) {
+    this.stopArduinoRunner({ reset: true });
+    this.arduinoLiveStepper = null;
+    this.simConfig = this.normalizeSimConfig({
+      powered: true,
+      usbIsolatorEnabled: Boolean(usbIsolatorEnabled)
+    });
+    this.dmmState = { mode: 'VDC', probeRed: null, probeBlack: null, running: true };
+    this.dmmInstrument?.setRunning(true, { notify: false, resetFrozen: true });
+    this.scopeState = createDefaultScopeConfig();
+    this.bodeState = normalizeBodeState();
+    this.resetTransientAndBode();
+    this.setActivePresetLabel('');
   }
 
   enterProbeMode(probeInteractionMode, instrumentTabId) {
@@ -1055,11 +1074,20 @@ export class BenchController {
     });
   }
 
+  _circuitHasDynamicElements(placedParts, catalogMap) {
+    if (!Array.isArray(placedParts) || !catalogMap) return false;
+    return placedParts.some((p) => {
+      if (p.partId === 'opamp-dual-dip8' || p.partId === 'inamp-ad620') return true;
+      const def = typeof catalogMap.get === 'function' ? catalogMap.get(p.partId) : catalogMap[p.partId];
+      return def?.unit === 'F';
+    });
+  }
+
   _solveArduinoInstantAt(tSec) {
     const { breadboard, connectivity, placedParts, wires, catalogMap } = this.getBoardContext();
     if (!breadboard || !connectivity) return null;
 
-    if (!this._circuitHasCapacitors(placedParts, catalogMap)) {
+    if (!this._circuitHasDynamicElements(placedParts, catalogMap)) {
       return solveDcCircuit({
         breadboard,
         connectivity,
@@ -1117,13 +1145,7 @@ export class BenchController {
       connectivity.getPinHole(nano.id, 'GND_BOT') ||
       connectivity.getPinHole(nano.id, 'GND_TOP');
 
-    const isTimeVarying = hasTimeVaryingStimulus({
-      breadboard,
-      placedParts,
-      simConfig: this.simConfig,
-      dcResult: this.dcResult
-    });
-    if (isTimeVarying && breadboard) {
+    const solveInstantPinVoltage = () => {
       const elapsedMs =
         this.arduinoRunner?.getElapsedMs?.() ??
         this.arduinoRunner?.getState()?.elapsedMs ??
@@ -1145,6 +1167,24 @@ export class BenchController {
       const vGndRaw = gndHole ? instantRes.getHoleVoltage(gndHole.id) : 0;
       const vGnd = Number.isFinite(vGndRaw) ? vGndRaw : 0;
       return vPin - vGnd;
+    };
+
+    const hasCapWithActiveGpio =
+      this._circuitHasCapacitors(placedParts, catalogMap) &&
+      Boolean(this.arduinoRunner?.getState()?.running) &&
+      (Boolean(this.arduinoLiveStepper) ||
+        Object.values(this.simConfig.arduinoPinStates || {}).some(
+          (st) => st && (st.mode === 'OUTPUT' || st.mode === 'PWM')
+        ));
+
+    const isTimeVarying = hasTimeVaryingStimulus({
+      breadboard,
+      placedParts,
+      simConfig: this.simConfig,
+      dcResult: this.dcResult
+    });
+    if ((isTimeVarying || hasCapWithActiveGpio) && breadboard) {
+      return solveInstantPinVoltage();
     }
 
     if (this.arduinoDcDirty) {
@@ -1158,6 +1198,17 @@ export class BenchController {
           catalogMap,
           simConfig: this.simConfig
         });
+        this.lastInstantSolve = { tSec: null, result: null };
+        if (
+          hasTimeVaryingStimulus({
+            breadboard,
+            placedParts,
+            simConfig: this.simConfig,
+            dcResult: this.dcResult
+          })
+        ) {
+          return solveInstantPinVoltage();
+        }
       }
     }
 
@@ -1391,7 +1442,10 @@ export class BenchController {
     this.host.onWarningsAndStatusRefresh();
 
     const scopeVisible = this.workspaceManager ? this.workspaceManager.isInstrumentVisible('scope') : false;
-    if (scopeVisible && this.scopeState.running) {
+    const needsTransientRefresh =
+      (scopeVisible && this.scopeState.running) ||
+      (dmmVisible && this.dmmState.mode === 'VAC' && this.dmmState.running);
+    if (needsTransientRefresh) {
       const now = performance.now();
       const elapsed = now - this.lastArduinoScopeTickMs;
       if (elapsed >= 180) {
@@ -1399,9 +1453,11 @@ export class BenchController {
       } else if (!this._pendingArduinoScopeTimeout) {
         this._pendingArduinoScopeTimeout = setTimeout(() => {
           this._pendingArduinoScopeTimeout = null;
+          const curScopeVis = Boolean(this.workspaceManager?.isInstrumentVisible('scope'));
+          const curDmmVis = Boolean(this.workspaceManager?.isInstrumentVisible('dmm'));
           if (
-            this.workspaceManager?.isInstrumentVisible('scope') &&
-            this.scopeState.running
+            (curScopeVis && this.scopeState.running) ||
+            (curDmmVis && this.dmmState.mode === 'VAC' && this.dmmState.running)
           ) {
             this._runThrottledArduinoScopeTick();
           }
@@ -1569,7 +1625,7 @@ export class BenchController {
     this.updateArbUI();
     this.updateScopeUI({ forceCapture: forceScopeCapture });
     this.updateBodeUI({ forceCapture: forceBodeSweep });
-    this.updateArduinoUI();
+    this.updateArduinoUI({ notifyLab: false });
   }
 
   updateVpsUI() {
@@ -1584,37 +1640,41 @@ export class BenchController {
     });
   }
 
-  updateArduinoUI() {
-    if (!this.arduinoInstrument) return;
-    const runnerState = this.arduinoRunner
-      ? this.arduinoRunner.getState()
-      : {
-          running: false,
-          compileError: null,
-          pinStates: {},
-          serialLines: [],
-          plotterSeries: [],
-          elapsedMs: 0,
-          baudRate: 9600,
-          warnings: []
-        };
+  updateArduinoUI({ notifyLab = true } = {}) {
+    if (this.arduinoInstrument) {
+      const runnerState = this.arduinoRunner
+        ? this.arduinoRunner.getState()
+        : {
+            running: false,
+            compileError: null,
+            pinStates: {},
+            serialLines: [],
+            plotterSeries: [],
+            elapsedMs: 0,
+            baudRate: 9600,
+            warnings: []
+          };
 
-    this.arduinoInstrument.update({
-      code: this.arduinoCode,
-      running: Boolean(runnerState.running),
-      powered: Boolean(this.simConfig.powered),
-      hasNano: Boolean(this.getPlacedArduinoNano()),
-      compileError: runnerState.compileError,
-      warnings: runnerState.warnings,
-      serialLines: runnerState.serialLines,
-      serialVersion: runnerState.serialVersion,
-      plotterSeries: runnerState.plotterSeries,
-      plotterVersion: runnerState.plotterVersion,
-      pinStates: runnerState.pinStates,
-      pinVoltages: this.getArduinoPinVoltages(),
-      elapsedMs: runnerState.elapsedMs,
-      baudRate: runnerState.baudRate
-    });
+      this.arduinoInstrument.update({
+        code: this.arduinoCode,
+        running: Boolean(runnerState.running),
+        powered: Boolean(this.simConfig.powered),
+        hasNano: Boolean(this.getPlacedArduinoNano()),
+        compileError: runnerState.compileError,
+        warnings: runnerState.warnings,
+        serialLines: runnerState.serialLines,
+        serialVersion: runnerState.serialVersion,
+        plotterSeries: runnerState.plotterSeries,
+        plotterVersion: runnerState.plotterVersion,
+        pinStates: runnerState.pinStates,
+        pinVoltages: this.getArduinoPinVoltages(),
+        elapsedMs: runnerState.elapsedMs,
+        baudRate: runnerState.baudRate
+      });
+    }
+    if (notifyLab) {
+      this.host.onLabContextChanged?.();
+    }
   }
 
   updateDmmUI() {

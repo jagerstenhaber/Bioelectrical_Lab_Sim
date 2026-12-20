@@ -1087,17 +1087,38 @@ class BreadboardPlannerApp {
       }
 
       if (init.clearBoard) {
+        const usbIso =
+          typeof init.usbIsolatorEnabled === 'boolean' ? init.usbIsolatorEnabled : false;
         this.placedParts = [];
         this.wires = [];
-        this.bench?.clearAllProbes();
-        this.bench?.setActivePresetLabel('');
-        if (this.bench?.simConfig) {
-          this.bench.simConfig.powered = true;
+        if (this.bench?.resetForCleanBoard) {
+          this.bench.resetForCleanBoard({ usbIsolatorEnabled: usbIso });
+        } else {
+          this.bench?.clearAllProbes();
+          this.bench?.setActivePresetLabel('');
+          if (this.bench?.simConfig) {
+            this.bench.simConfig.powered = true;
+          }
         }
-        this.bench?.workspaceManager?.closeDock({ notify: false });
         this.interactionMode = 'build';
         this.hoveredHoleId = null;
         this.updateProbeModeUI();
+      }
+
+      const defaultInst =
+        typeof init.defaultInstrument === 'string' && init.defaultInstrument.trim()
+          ? init.defaultInstrument.trim()
+          : null;
+      const allowedInsts = lab.filters?.allowedInstruments;
+      const defaultInstAllowed =
+        defaultInst &&
+        (!Array.isArray(allowedInsts) ||
+          allowedInsts.length === 0 ||
+          allowedInsts.includes(defaultInst));
+      if (defaultInstAllowed) {
+        this.bench?.workspaceManager?.openDock(defaultInst, { notify: false });
+      } else if (init.clearBoard) {
+        this.bench?.workspaceManager?.closeDock({ notify: false });
       }
 
       this.resetZoom();

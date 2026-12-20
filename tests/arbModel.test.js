@@ -823,3 +823,32 @@ test('9. ekg-hum60 through 15.9 Hz RC LPF (10 kΩ + 1 uF) attenuates 60 Hz hum >
     `Expected QRS complex clearly distinguishable above hum: qrsMax=${outQrs.maxV.toFixed(3)}, baseMax=${outBase.maxV.toFixed(3)}`
   );
 });
+
+test('8. ppg-arterial has zero DC mean and unclipped systolic peak; FGEN duty cycle allows 5%–95%', async () => {
+  const { createDefaultFgenConfig, getWaveformDcMean } = await import('../js/sim/linearAlgebra.js');
+
+  const cfg = createDefaultArbConfig({
+    running: true,
+    ao0: { enabled: true, waveformId: 'ppg-arterial', gain: 1.0, offsetV: 0.0 }
+  });
+  const { samples: rawSamples } = getArbChannelSamples(cfg.ao0);
+  const n = rawSamples.length;
+  assert.ok(n >= 100);
+  const samples = Array.from(rawSamples);
+  const mean = samples.reduce((acc, v) => acc + v, 0) / n;
+  const maxV = Math.max(...samples);
+  const atPeakCount = samples.filter((v) => Math.abs(v - maxV) < 1e-6).length;
+  assert.ok(Math.abs(mean) < 1e-5, `Expected ppg-arterial DC mean ≈ 0, got ${mean}`);
+  assert.ok(maxV <= 0.5 + 1e-6, `Expected ppg-arterial max <= 0.5, got ${maxV}`);
+  assert.equal(atPeakCount, 1, `Expected single unclipped systolic peak, found ${atPeakCount} samples at max=${maxV}`);
+
+  const fgen5 = createDefaultFgenConfig({ waveform: 'square', amplitudeVpp: 4.0, dcOffsetV: 0, dutyCycle: 5 });
+  const fgen95 = createDefaultFgenConfig({ waveform: 'square', amplitudeVpp: 4.0, dcOffsetV: 0, dutyCycle: 95 });
+  assert.equal(fgen5.dutyCycle, 5);
+  assert.equal(fgen95.dutyCycle, 95);
+  // 5% of +2 V + 95% of -2 V = -1.8 V
+  assertApprox(getWaveformDcMean(fgen5), -1.8, 1e-6, 'FGEN 5% duty DC mean');
+  // 95% of +2 V + 5% of -2 V = +1.8 V
+  assertApprox(getWaveformDcMean(fgen95), 1.8, 1e-6, 'FGEN 95% duty DC mean');
+});
+

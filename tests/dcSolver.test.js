@@ -827,4 +827,58 @@ test('14. solveDcCircuit({ timeSec }) live-samples 3-Pad EMG -> AD620 (G=495, RE
   assertApprox(simFgenPeak.getHoleVoltage('ELV_33A'), 2.5, 1e-6, 'FGEN sine sampled at t = 1/(4*f)');
 });
 
+test('15. AD620 reduced nodal RG solver handles parallel, series, and shorted RG networks', () => {
+  const buildAd620 = (extraParts, extraWires = []) => {
+    const bb = new BreadboardModel({ elvisMode: true });
+    // AD620 at e28 (rot 90): RG2=e28, VS+=e29, OUT=e30, REF=e31 | RG1=f28, IN-=f29, IN+=f30, VS-=f31
+    const placedParts = [
+      { id: 'ia1', partId: 'inamp-ad620', anchorHoleId: 'e28', rotation: 90 },
+      ...extraParts
+    ];
+    const wires = [
+      { id: 'w_vsp', holeA: 'ELV_51A', holeB: 'a29', colorName: 'Red' },
+      { id: 'w_vsn', holeA: 'ELV_52A', holeB: 'j31', colorName: 'Blue' },
+      { id: 'w_ref', holeA: 'ELV_49A', holeB: 'a31', colorName: 'Black' },
+      { id: 'w_in_n', holeA: 'ELV_49B', holeB: 'j29', colorName: 'Black' },
+      { id: 'w_in_p', holeA: 'ELV_48A', holeB: 'j30', colorName: 'Orange' },
+      ...extraWires
+    ];
+    const conn = analyzeCircuit(bb, placedParts, wires, CATALOG);
+    return solveDcCircuit({
+      breadboard: bb,
+      connectivity: conn,
+      placedParts,
+      wires,
+      catalogMap: CATALOG,
+      simConfig: { powered: true, vpsEnabled: true, elvisSupplyPos: 0.1 }
+    });
+  };
+
+  // Parallel: two 10 kΩ resistors across RG1 (f28) - RG2 (e28) -> R_G = 5 kΩ -> G = 1 + 49.4k/5k = 10.88
+  const simPar = buildAd620([
+    { id: 'r1', partId: 'resistor-10k-1pct', pinHoles: { P1: 'a28', P2: 'j28' } },
+    { id: 'r2', partId: 'resistor-10k-1pct', pinHoles: { P1: 'b28', P2: 'i28' } }
+  ]);
+  assertApprox(simPar.partResults.get('ia1').gain, 1 + 49400 / 5000, 0.05, 'AD620 parallel 10k||10k gain');
+  assertApprox(simPar.getHoleVoltage('a30'), 0.1 * (1 + 49400 / 5000), 0.05, 'AD620 parallel Vout');
+
+  // Series: two 1 kΩ resistors via strip 26 (RG1 f28 -> f26 -> e28 RG2) -> R_G = 2 kΩ -> G = 1 + 49.4k/2k = 25.7
+  const simSer = buildAd620([
+    { id: 'r1', partId: 'resistor-1k-1pct', pinHoles: { P1: 'g28', P2: 'g26' } },
+    { id: 'r2', partId: 'resistor-1k-1pct', pinHoles: { P1: 'c26', P2: 'c28' } }
+  ], [
+    { id: 'w_mid', holeA: 'f26', holeB: 'e26', colorName: 'Green' }
+  ]);
+  assertApprox(simSer.partResults.get('ia1').gain, 1 + 49400 / 2000, 0.1, 'AD620 series 1k+1k gain');
+  assertApprox(simSer.getHoleVoltage('a30'), 0.1 * (1 + 49400 / 2000), 0.05, 'AD620 series Vout');
+
+  // Shorted RG1 === RG2 -> R_G = 0 Ω, capped at AD620_MAX_GAIN = 10000
+  const simShort = buildAd620([], [
+    { id: 'w_short', holeA: 'a28', holeB: 'j28', colorName: 'Yellow' }
+  ]);
+  assert.equal(simShort.partResults.get('ia1').rgOhms, 0);
+  assert.equal(simShort.partResults.get('ia1').gain, 10000);
+});
+
+
 

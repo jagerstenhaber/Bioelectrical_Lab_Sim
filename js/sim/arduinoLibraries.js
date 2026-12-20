@@ -292,8 +292,11 @@ function createFirBindings() {
       this._values[this._k] = val;
 
       let output = 0;
+      // True causal discrete convolution y[n] = sum(c[i] * x[n - i]), fixing
+      // upstream FIR.tpp's (i + k) % ntaps ring-buffer indexing defect.
       for (let i = 0; i < this._ntaps; i += 1) {
-        output += this._coeffs[i] * this._values[(i + this._k) % this._ntaps];
+        const idx = (this._k - i + this._ntaps) % this._ntaps;
+        output += this._coeffs[i] * this._values[idx];
       }
 
       this._k = (this._k + 1) % this._ntaps;

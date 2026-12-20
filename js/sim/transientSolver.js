@@ -18,8 +18,11 @@ import {
   SOLVER_CONSTANTS,
   buildNodeIndexMap,
   collectActiveNets,
+  computeInAmpTransientParams,
+  computeMaxBoardLedBrightness,
   computeNonFloatingNets,
   computeOpAmpTransientParams,
+  computePulseOxLedCurrents,
   createDefaultSimConfig,
   createZeroMatrix,
   extractCircuitElements,
@@ -136,24 +139,6 @@ function populateBaseMna(ABase, bBase, elements, netIndex, n) {
       }
     }
   }
-  for (const op of elements.opamps) {
-    for (const st of op.stages) {
-      stampConductance(
-        ABase,
-        netIndex.get(st.netInP),
-        netIndex.get(st.netInN),
-        1 / SOLVER_CONSTANTS.R_IC_INPUT
-      );
-    }
-  }
-  for (const ia of elements.inamps) {
-    stampConductance(
-      ABase,
-      netIndex.get(ia.netInP),
-      netIndex.get(ia.netInN),
-      1 / SOLVER_CONSTANTS.R_IC_INPUT
-    );
-  }
 }
 
 /**
@@ -212,7 +197,7 @@ function createTransientEngine({
     xPrev[i] = Number.isFinite(v) ? v : 0;
   }
 
-  const initOpAmpInternalStates = (xVec) => {
+  const initActiveIcStates = (xVec) => {
     for (const op of elements.opamps) {
       const vMin = op.powered ? op.vGnd + 0.05 : -Infinity;
       const vMax = op.powered
@@ -238,16 +223,42 @@ function createTransientEngine({
         }
       }
     }
+
+    const reachable = computeNonFloatingNets(elements, {
+      includeCapacitors: true,
+      includeConductingDiodes: true,
+      includePoweredIcs: true
+    });
+    for (const ia of elements.inamps) {
+      if (!ia.powered) {
+        ia.vDiffIntPrev = 0;
+        continue;
+      }
+      const vMin = ia.vVsN + 1.1;
+      const vMax = ia.vVsP >= ia.vVsN + 2.2 ? ia.vVsP - 1.1 : (ia.vVsP + ia.vVsN) / 2;
+      const refNonFloating = Boolean(ia.netRef && reachable.has(ia.netRef));
+      const vRef = refNonFloating ? xVec[netIndex.get(ia.netRef)] : (ia.vVsP + ia.vVsN) / 2;
+      const idxP = netIndex.get(ia.netInP);
+      const idxN = netIndex.get(ia.netInN);
+      if (idxP != null && idxN != null) {
+        ia.vDiffIntPrev = clamp(ia.gain * (xVec[idxP] - xVec[idxN]), vMin - vRef, vMax - vRef);
+      } else {
+        ia.vDiffIntPrev = 0;
+      }
+    }
   };
 
-  // Initialize IC power flags and op-amp internal compensation state from DC solve so step 0 starts warm
+  // Initialize IC power flags and compensation state from DC solve so step 0 starts warm
   const initReachable = computeNonFloatingNets(elements, {
     includeCapacitors: true,
     includeConductingDiodes: true,
     includePoweredIcs: true
   });
   updateIcPowerStates(elements, initReachable, xPrev, netIndex);
-  initOpAmpInternalStates(xPrev);
+  initActiveIcStates(xPrev);
+
+  const hasOpticalCoupling =
+    (elements.dynamicResistors?.length || 0) > 0 || Boolean(elements.pulseOxSensor);
 
   let maxLedBrightness = 0;
   if (dcInit.partResults) {
@@ -257,7 +268,31 @@ function createTransientEngine({
       }
     }
   }
-  const { redCurrentMa, irCurrentMa } = dcInit.pulseOxResult || { redCurrentMa: 0, irCurrentMa: 0 };
+  let { redCurrentMa, irCurrentMa } = dcInit.pulseOxResult || { redCurrentMa: 0, irCurrentMa: 0 };
+
+  const refreshOpticalDrive = (xVec) => {
+    let changed = false;
+    if ((elements.dynamicResistors?.length || 0) > 0) {
+      const nextLed = computeMaxBoardLedBrightness(elements.diodes, xVec, netIndex);
+      if (Math.abs(nextLed - maxLedBrightness) > 1e-4) {
+        maxLedBrightness = nextLed;
+        changed = true;
+      }
+    }
+    if (elements.pulseOxSensor) {
+      const { redCurrentMa: nextRed, irCurrentMa: nextIr } = computePulseOxLedCurrents(
+        elements.pulseOxSensor,
+        xVec,
+        netIndex
+      );
+      if (Math.abs(nextRed - redCurrentMa) > 1e-3 || Math.abs(nextIr - irCurrentMa) > 1e-3) {
+        redCurrentMa = nextRed;
+        irCurrentMa = nextIr;
+        changed = true;
+      }
+    }
+    return changed;
+  };
 
   const hasNonlinear =
     elements.diodes.length > 0 || elements.opamps.length > 0 || elements.inamps.length > 0;
@@ -349,13 +384,13 @@ function createTransientEngine({
     for (const op of elements.opamps) {
       if (!op.powered) continue;
       for (const st of op.stages) {
-        stampOpAmpStage(A, b, op, st, netIndex, { stampInput: false, stepDt });
+        stampOpAmpStage(A, b, op, st, netIndex, { stampInput: true, stepDt });
       }
     }
 
     for (const ia of elements.inamps) {
       if (!ia.powered) continue;
-      stampInAmp(A, b, ia, netIndex, nonFloatingRefNets, { stampInput: false });
+      stampInAmp(A, b, ia, netIndex, nonFloatingRefNets, { stampInput: true, stepDt });
     }
 
     return solveLinearSystem(A, b);
@@ -370,15 +405,32 @@ function createTransientEngine({
     let x = solveAtTime(tSec, stepDt, refReachable);
     if (!x) return xPrev;
 
-    if (hasNonlinear) {
-      for (let iter = 0; iter < MAX_STEP_ITERATIONS; iter++) {
-        refReachable = computeNonFloatingNets(elements, {
-          includeCapacitors: true,
-          includeConductingDiodes: true,
-          includePoweredIcs: true
-        });
+    const maxOpticalPasses = hasOpticalCoupling ? 2 : 0;
+    for (let optPass = 0; optPass <= maxOpticalPasses; optPass++) {
+      if (hasNonlinear) {
+        for (let iter = 0; iter < MAX_STEP_ITERATIONS; iter++) {
+          refReachable = computeNonFloatingNets(elements, {
+            includeCapacitors: true,
+            includeConductingDiodes: true,
+            includePoweredIcs: true
+          });
 
-        if (updateIcPowerStates(elements, refReachable, x, netIndex)) {
+          if (updateIcPowerStates(elements, refReachable, x, netIndex)) {
+            refReachable = computeNonFloatingNets(elements, {
+              includeCapacitors: true,
+              includeConductingDiodes: true,
+              includePoweredIcs: true
+            });
+            const nextX = solveAtTime(tSec, stepDt, refReachable);
+            if (!nextX) break;
+            x = nextX;
+            continue;
+          }
+
+          if (!updateNonlinearStates(elements, refReachable, x, netIndex, { stepDt })) {
+            break;
+          }
+
           refReachable = computeNonFloatingNets(elements, {
             includeCapacitors: true,
             includeConductingDiodes: true,
@@ -387,22 +439,21 @@ function createTransientEngine({
           const nextX = solveAtTime(tSec, stepDt, refReachable);
           if (!nextX) break;
           x = nextX;
-          continue;
         }
-
-        if (!updateNonlinearStates(elements, refReachable, x, netIndex, { stepDt })) {
-          break;
-        }
-
-        refReachable = computeNonFloatingNets(elements, {
-          includeCapacitors: true,
-          includeConductingDiodes: true,
-          includePoweredIcs: true
-        });
-        const nextX = solveAtTime(tSec, stepDt, refReachable);
-        if (!nextX) break;
-        x = nextX;
       }
+
+      if (!hasOpticalCoupling || optPass === maxOpticalPasses || !refreshOpticalDrive(x)) {
+        break;
+      }
+
+      refReachable = computeNonFloatingNets(elements, {
+        includeCapacitors: true,
+        includeConductingDiodes: true,
+        includePoweredIcs: true
+      });
+      const nextX = solveAtTime(tSec, stepDt, refReachable);
+      if (!nextX) break;
+      x = nextX;
     }
 
     for (const c of activeCapacitors) {
@@ -434,6 +485,32 @@ function createTransientEngine({
         } else if (idxO != null) {
           st.vIntPrev = clamp(x[idxO], vMin, vMax);
         }
+      }
+    }
+
+    const finalReachable = computeNonFloatingNets(elements, {
+      includeCapacitors: true,
+      includeConductingDiodes: true,
+      includePoweredIcs: true
+    });
+    for (const ia of elements.inamps) {
+      if (!ia.powered) {
+        ia.vDiffIntPrev = 0;
+        continue;
+      }
+      const vMin = ia.vVsN + 1.1;
+      const vMax = ia.vVsP >= ia.vVsN + 2.2 ? ia.vVsP - 1.1 : (ia.vVsP + ia.vVsN) / 2;
+      const refNonFloating = Boolean(ia.netRef && finalReachable.has(ia.netRef));
+      const vRef = refNonFloating ? x[netIndex.get(ia.netRef)] : (ia.vVsP + ia.vVsN) / 2;
+      const { gEff, gamma } = computeInAmpTransientParams(ia, stepDt);
+      const idxP = netIndex.get(ia.netInP);
+      const idxN = netIndex.get(ia.netInN);
+      if (idxP != null && idxN != null) {
+        const vPrev = Number.isFinite(ia.vDiffIntPrev) ? ia.vDiffIntPrev : 0;
+        const vNext = gEff * (x[idxP] - x[idxN]) + gamma * vPrev;
+        ia.vDiffIntPrev = clamp(vNext, vMin - vRef, vMax - vRef);
+      } else {
+        ia.vDiffIntPrev = 0;
       }
     }
 
@@ -469,7 +546,17 @@ function createTransientEngine({
       includePoweredIcs: true
     });
     updateIcPowerStates(elements, reachable, xPrev, netIndex);
-    initOpAmpInternalStates(xPrev);
+    initActiveIcStates(xPrev);
+    let nextMaxLed = 0;
+    if (dcNow.partResults) {
+      for (const res of dcNow.partResults.values()) {
+        if (res?.partId === 'led-red' && Number.isFinite(res.ledBrightness)) {
+          if (res.ledBrightness > nextMaxLed) nextMaxLed = res.ledBrightness;
+        }
+      }
+    }
+    maxLedBrightness = nextMaxLed;
+    ({ redCurrentMa, irCurrentMa } = dcNow.pulseOxResult || { redCurrentMa: 0, irCurrentMa: 0 });
   };
 
   return {
@@ -628,7 +715,8 @@ export function solveTransientCircuit({
     const subDt = dt / subSteps;
 
     // 2. Warm-up cycles ending at t = -dt so step = 0 is a single clean step to t = 0
-    const hasDynamicOpAmps = elements.opamps.some((op) => op.gbwHz > 0);
+    const hasDynamicOpAmps =
+      elements.opamps.some((op) => op.gbwHz > 0) || elements.inamps.some((ia) => ia.gbwHz > 0);
     const hasFgenWarmup = fgen.enabled && fgen.frequencyHz > 0;
     const hasArbWarmup = Boolean((elements.arbSources?.length || 0) > 0 && (ao0Freq || ao1Freq));
     const hasEmgWarmup = Boolean(
@@ -652,7 +740,7 @@ export function solveTransientCircuit({
       const warmupDt = (warmupCycles * periodSec) / warmupSteps;
 
       for (let w = 1; w <= warmupSteps; w++) {
-        const tWarm = -(warmupSteps - w + 1) * warmupDt;
+        const tWarm = -dt - (warmupSteps - w) * warmupDt;
         engine.stepSolver(tWarm, warmupDt);
       }
     }
@@ -883,7 +971,10 @@ export function createLiveCircuitStepper({
     (c) => c.capacitance > 0 && c.net1 && c.net2 && c.net1 !== c.net2
   );
   const hasCapacitors = activeCapacitors.length > 0;
-  const hasDynamicState = hasCapacitors || elements.opamps.some((op) => op.gbwHz > 0);
+  const hasDynamicState =
+    hasCapacitors ||
+    elements.opamps.some((op) => op.gbwHz > 0) ||
+    elements.inamps.some((ia) => ia.gbwHz > 0);
 
   const extraNetIds = collectExtraTransientNets(breadboard, stripToNet, fgen, arb, []);
   for (const inst of placedParts) {
@@ -1058,7 +1149,8 @@ export function createLiveCircuitStepper({
     }
 
     const maxFreq = Math.max(1, maxStimFreqHz);
-    const subSteps = Math.max(1, Math.min(20, Math.ceil(dt * maxFreq * 12)));
+    const minSub = hasCapacitors && dt > 0.005 ? 8 : 1;
+    const subSteps = Math.max(minSub, Math.min(40, Math.ceil(dt * maxFreq * 12)));
     const subDt = dt / subSteps;
     let x = engine.getCurrentState();
     for (let s = 1; s <= subSteps; s++) {

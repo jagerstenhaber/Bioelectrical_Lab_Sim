@@ -251,9 +251,9 @@ void loop() {
   const lastLineParts = lines[2 + 50].split(',');
   assert.equal(lastLineParts[0], '2.20');
   assert.equal(lastLineParts[2], '1.30');
-  // Verify LP output at sample 50 (0.72) and peak smoothed LP output near index 15 (~1.81)
+  // Verify LP output at sample 50 (1.00 under true causal convolution) and peak smoothed LP output near index 15 (~1.81)
   const lpLast = Number(lastLineParts[1]);
-  assert.equal(lastLineParts[1], '0.72');
+  assert.equal(lastLineParts[1], '1.00');
   assert.ok(Number.isFinite(lpLast));
   const lpPeak = Math.max(...lines.slice(2, 53).map((l) => Number(l.split(',')[1])));
   assert.ok(lpPeak > 1.7 && lpPeak < 1.9, `Expected smoothed LP peak ~1.81, got ${lpPeak}`);
@@ -466,11 +466,11 @@ test('8. Float high-pass coefficients snap near-zero DC gain to 0 (no 1e16 explo
 
   assert.deepEqual(runner.getState().serialLines.slice(0, 8), [
     '0',     // (-0.1 - 0.2 + 0.6 - 0.2 - 0.1) = -2.7755e-17 snapped cleanly to 0
-    '0',     // processReading returns 0 safely when gain === 0
+    '0',     // processReading returns 0 safely when gain === 0 (still shifts 10.0 into slot 0)
     '1',     // after fir.setGain(1.0)
-    '-2',    // _k=1: coeffs[0]*v[1] + coeffs[4]*v[0] = (-0.1 - 0.1)*10 = -2
-    '-4',    // _k=2: (-0.1 - 0.2 - 0.1)*10 = -4
-    '2',     // _k=3: (-0.1 + 0.6 - 0.2 - 0.1)*10 = 2
+    '-3',    // causal [10, 10, 0, 0, 0]: (-0.1 - 0.2)*10 = -3
+    '3',     // causal [10, 10, 10, 0, 0]: (-0.1 - 0.2 + 0.6)*10 = 3
+    '1',     // causal [10, 10, 10, 10, 0]: (-0.1 - 0.2 + 0.6 - 0.2)*10 = 1
     '0',     // steady state DC: (-0.1 - 0.2 + 0.6 - 0.2 - 0.1)*10 = 0
     '0'      // steady state DC: 0
   ]);
@@ -535,4 +535,64 @@ test('9. runner.getElapsedMs() returns live elapsed virtual ms without cloning f
   await sleep(20);
   assert.equal(runner.getElapsedMs(), stoppedMs);
 });
+
+test('10. Causal FIR impulse responses (asymmetric 4-tap & 8-tap EMG LP) and 3-tap [1,2,1] Nyquist null', async () => {
+  const sketch = `
+    #include <FIR.h>
+    FIR<float, 4> firAsym;
+    FIR<float, 3> firNyq;
+    FIR<float, 8> firEmg;
+
+    void setup() {
+      Serial.begin(9600);
+      float cAsym[4] = {1.0, 2.0, 3.0, 4.0};
+      firAsym.setFilterCoeffs(cAsym);
+      firAsym.setGain(1.0);
+      Serial.print("ASYM:");
+      float imp5[5] = {1.0, 0.0, 0.0, 0.0, 0.0};
+      for (int i = 0; i < 5; i++) {
+        Serial.print(firAsym.processReading(imp5[i]));
+        if (i < 4) Serial.print(",");
+      }
+      Serial.println();
+
+      float cNyq[3] = {1.0, 2.0, 1.0};
+      firNyq.setFilterCoeffs(cNyq);
+      float alt[6] = {1.0, -1.0, 1.0, -1.0, 1.0, -1.0};
+      float nyqOut = 99.0;
+      for (int i = 0; i < 6; i++) {
+        nyqOut = firNyq.processReading(alt[i]);
+      }
+      Serial.print("NYQ:");
+      Serial.println(nyqOut, 4);
+
+      float cEmg[8] = {1.0, 3.0, 6.0, 10.0, 10.0, 6.0, 3.0, 1.0};
+      firEmg.setFilterCoeffs(cEmg);
+      Serial.print("EMG:");
+      float imp8[8] = {1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
+      for (int i = 0; i < 8; i++) {
+        Serial.print(firEmg.processReading(imp8[i]), 3);
+        if (i < 7) Serial.print(",");
+      }
+      Serial.println();
+    }
+
+    void loop() {
+      while (true) {};
+    }
+  `;
+
+  const runner = createArduinoRunner({ clockScale: 10 });
+  const res = runner.start(sketch);
+  assert.equal(res.ok, true, res.error);
+  const done = await waitFor(() => runner.getState().serialLines.length >= 3);
+  runner.stop();
+  assert.equal(done, true);
+
+  const lines = runner.getState().serialLines;
+  assert.equal(lines[0], 'ASYM:1,2,3,4,0');
+  assert.equal(lines[1], 'NYQ:0.0000');
+  assert.equal(lines[2], 'EMG:0.025,0.075,0.150,0.250,0.250,0.150,0.075,0.025');
+});
+
 

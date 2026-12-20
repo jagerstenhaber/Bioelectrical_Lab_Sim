@@ -643,5 +643,167 @@ test('11. Dual Op-Amp GBW (1 MHz) time-domain closed-loop -3 dB roll-off vs gain
   );
 });
 
+test('12. Unpowered IC does not load divider; AD620 GBW rolls off at 50 kHz; coarse stepper RC & dynamic optical coupling', async () => {
+  const { createLiveCircuitStepper } = await import('../js/sim/transientSolver.js');
+
+  // 12a. Unpowered op-amp must NOT load a 1 MΩ + 1 MΩ voltage divider (Vmid must stay ≈ 2.5 V)
+  {
+    const bb = new BreadboardModel({ elvisMode: true });
+    const megaCatalog = new Map(CATALOG);
+    megaCatalog.set('res-1m', { ...CATALOG.get('resistor-1k-1pct'), id: 'res-1m', value: 1e6 });
+    const placedParts = [
+      { id: 'r1', partId: 'res-1m', pinHoles: { P1: 'a10', P2: 'a15' } },
+      { id: 'r2', partId: 'res-1m', pinHoles: { P1: 'b15', P2: 'b18' } },
+      // Unpowered op-amp with IN1+ wired directly to divider midpoint (strip 15)
+      { id: 'op_off', partId: 'opamp-dual-dip8', anchorHoleId: 'e20', rotation: 90 }
+    ];
+    const wires = [
+      { id: 'w_top', holeA: 'ELV_54A', holeB: 'e10', colorName: 'Red' },
+      { id: 'w_bot', holeA: 'ELV_49A', holeB: 'e18', colorName: 'Black' },
+      { id: 'w_mid', holeA: 'e15', holeB: 'j22', colorName: 'Green' }
+    ];
+    const sim = solveTransientCircuit({
+      breadboard: bb,
+      placedParts,
+      wires,
+      catalogMap: megaCatalog,
+      simConfig: { powered: true },
+      totalDurationSec: 0.005,
+      numSamples: 50,
+      probeHoles: ['c15']
+    });
+    const mid = sim.getHoleTrace('c15');
+    assert.equal(mid.valid, true);
+    assertApprox(mid.samples[mid.samples.length - 1], 2.5, 0.02, 'Unpowered op-amp must not load 1 MΩ divider');
+  }
+
+  // 12b. High-gain AD620 (G=1001 -> fc ≈ 12 kHz) attenuates 50 kHz relative to 100 Hz in transient
+  {
+    const bb = new BreadboardModel({ elvisMode: true });
+    const adCatalog = new Map(CATALOG);
+    adCatalog.set('res-rg-494', { ...CATALOG.get('resistor-100-1pct'), id: 'res-rg-494', value: 49.4 });
+    const placedParts = [
+      { id: 'ia1', partId: 'inamp-ad620', anchorHoleId: 'e28', rotation: 90 },
+      { id: 'rg1', partId: 'res-rg-494', pinHoles: { P1: 'a28', P2: 'j28' } }
+    ];
+    const wires = [
+      { id: 'w_vsp', holeA: 'ELV_51A', holeB: 'a29', colorName: 'Red' },
+      { id: 'w_vsn', holeA: 'ELV_52A', holeB: 'j31', colorName: 'Blue' },
+      { id: 'w_ref', holeA: 'ELV_49A', holeB: 'a31', colorName: 'Black' },
+      { id: 'w_inn', holeA: 'ELV_49B', holeB: 'j29', colorName: 'Black' },
+      { id: 'w_vin', holeA: 'ELV_33A', holeB: 'j30', colorName: 'Yellow' }
+    ];
+    const measureIaGain = (frequencyHz) => {
+      const sim = solveTransientCircuit({
+        breadboard: bb,
+        placedParts,
+        wires,
+        catalogMap: adCatalog,
+        simConfig: {
+          powered: true,
+          fgen: { enabled: true, waveform: 'sine', frequencyHz, amplitudeVpp: 0.004, dcOffsetV: 0 }
+        },
+        totalDurationSec: 3 / frequencyHz,
+        numSamples: 300,
+        warmupCycles: 3,
+        probeHoles: ['j30', 'a30']
+      });
+      const inM = computeWaveformMetrics(sim.getHoleTrace('j30').samples, sim.dt);
+      const outM = computeWaveformMetrics(sim.getHoleTrace('a30').samples, sim.dt);
+      return outM.vpp / inM.vpp;
+    };
+    const gLow = measureIaGain(100);
+    const gHigh = measureIaGain(50000);
+    assertApprox(gLow, 1001, 40, 'AD620 100 Hz transient gain');
+    assert.ok(gHigh / gLow < 0.35, `Expected AD620 50 kHz gain ratio < 0.35, got ${(gHigh / gLow).toFixed(3)}`);
+  }
+
+  // 12c. createLiveCircuitStepper tracks RC step charging across coarse 10 ms steps within 1%
+  {
+    const bb = new BreadboardModel({ elvisMode: true });
+    // R = 10 kΩ, C = 1 µF -> tau = 10 ms
+    const rcCatalog = new Map(CATALOG);
+    rcCatalog.set('cap-1uf-t', { ...CATALOG.get('cap-10uf'), id: 'cap-1uf-t', value: 1e-6 });
+    const placedParts = [
+      { id: 'r1', partId: 'resistor-10k-1pct', pinHoles: { P1: 'a10', P2: 'a14' } },
+      { id: 'c1', partId: 'cap-1uf-t', pinHoles: { P1: 'b14', P2: 'b18' } }
+    ];
+    const wires = [
+      { id: 'w_in', holeA: 'ELV_33A', holeB: 'e10', colorName: 'Yellow' },
+      { id: 'w_gnd', holeA: 'e18', holeB: 'ELV_49A', colorName: 'Black' }
+    ];
+    const conn = analyzeCircuit(bb, placedParts, wires, rcCatalog);
+    // Start with FGEN off (0 V) so cap starts discharged, then step with square pulse high (5 V)
+    const stepper = createLiveCircuitStepper({
+      breadboard: bb,
+      connectivity: conn,
+      placedParts,
+      wires,
+      catalogMap: rcCatalog,
+      simConfig: {
+        powered: true,
+        fgen: { enabled: true, waveform: 'square', frequencyHz: 1, amplitudeVpp: 5.0, dcOffsetV: 2.5, dutyCycle: 50 }
+      }
+    });
+    const outHole = bb.getHole('c14');
+    const findNet = (stripId) => {
+      for (const [id, net] of conn.nets.entries()) {
+        if (net.strips.has(stripId)) return id;
+      }
+      return null;
+    };
+    const outNet = findNet(outHole.stripId);
+    const s0 = stepper.stepToTime(0.0);
+    const v0 = s0.nodeVoltages.get(outNet);
+    const s1 = stepper.stepToTime(0.01); // 1 tau = 10 ms (dt = 0.01 > 0.005)
+    const v1 = s1.nodeVoltages.get(outNet);
+    // Expected exact from v0 toward 5.0 V: v0 + (5 - v0) * (1 - e^-1),
+    // and 8-substep Backward Euler: v0 + (5 - v0) * (1 - (1 / 1.125)^8)
+    const expectedExact = v0 + (5.0 - v0) * (1 - Math.exp(-1));
+    const expectedBe8 = v0 + (5.0 - v0) * (1 - Math.pow(1 / 1.125, 8));
+    assertApprox(v1, expectedBe8, 0.02, 'Coarse 10 ms live stepper uses >=8 sub-steps');
+    assertApprox(v1, expectedExact, 0.1, 'Coarse 10 ms live stepper within 2% of analytical 5 V');
+  }
+
+  // 12d. Dynamic LED-to-photodiode optical coupling in transient simulation
+  {
+    const bb = new BreadboardModel({ elvisMode: true, pulseOxMode: true });
+    const placedParts = [
+      { id: 'rRed', partId: 'resistor-220-1pct', pinHoles: { P1: 'a5', P2: 'a8' } },
+      { id: 'rPd', partId: 'resistor-10k-1pct', pinHoles: { P1: 'c12', P2: 'c18' } }
+    ];
+    const wires = [
+      // Drive Red LED via FGEN 0..5 V square wave at 10 Hz
+      { id: 'w_fgen', holeA: 'ELV_33A', holeB: 'e5', colorName: 'Yellow' },
+      { id: 'w_red_a', holeA: 'e8', holeB: 'POX_RED_A_A', colorName: 'Red' },
+      { id: 'w_led_k', holeA: 'POX_LED_K_A', holeB: 'ELV_49A', colorName: 'Black' },
+      // Reverse-bias photodiode: PD_K -> +5V, PD_A -> 10k -> GND
+      { id: 'w_pdk', holeA: 'POX_PD_K_A', holeB: 'ELV_54A', colorName: 'Red' },
+      { id: 'w_pda', holeA: 'POX_PD_A_A', holeB: 'e12', colorName: 'Blue' },
+      { id: 'w_gnd', holeA: 'e18', holeB: 'ELV_49B', colorName: 'Black' }
+    ];
+    const sim = solveTransientCircuit({
+      breadboard: bb,
+      placedParts,
+      wires,
+      catalogMap: CATALOG,
+      simConfig: {
+        powered: true,
+        fgen: { enabled: true, waveform: 'square', frequencyHz: 10, amplitudeVpp: 5.0, dcOffsetV: 2.5, dutyCycle: 50 },
+        pulseOx: { fingerPresent: true, bpm: 72, spo2: 98, perfusion: 0.5 }
+      },
+      totalDurationSec: 0.2,
+      numSamples: 120,
+      probeHoles: ['d12']
+    });
+    const pdMetrics = computeWaveformMetrics(sim.getHoleTrace('d12').samples, sim.dt);
+    assert.ok(
+      pdMetrics.vpp > 0.001,
+      `Expected pulsed Red LED to modulate coupled PD node dynamically, got vpp=${pdMetrics.vpp}`
+    );
+  }
+});
+
+
 
 

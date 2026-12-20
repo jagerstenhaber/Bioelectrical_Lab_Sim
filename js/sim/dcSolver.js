@@ -10,7 +10,10 @@ import {
   buildNodeIndexMap,
   buildStripToNetMap,
   collectActiveNets,
+  computeBoardLedBrightness,
+  computeMaxBoardLedBrightness,
   computeNonFloatingNets,
+  computePulseOxLedCurrents,
   createDefaultSimConfig,
   createZeroMatrix,
   extractCircuitElements,
@@ -42,38 +45,6 @@ export {
  */
 
 const MAX_ITERATIONS = 35;
-
-function computeBoardLedBrightness(currentMa) {
-  return clamp((currentMa - 0.2) / 15, 0, 1);
-}
-
-function computeMaxBoardLedBrightness(diodes, x, netIndex) {
-  let maxBrightness = 0;
-  for (const d of diodes) {
-    if (!d.isLed || d.isPulseOxLed || d.state !== 'on') continue;
-    const idx1 = netIndex.get(d.net1);
-    const idx2 = netIndex.get(d.net2);
-    if (idx1 == null || idx2 == null) continue;
-    const iMa = Math.max(0, (x[idx1] - x[idx2] - d.vf) / d.rOn) * 1000;
-    const brightness = computeBoardLedBrightness(iMa);
-    if (brightness > maxBrightness) maxBrightness = brightness;
-  }
-  return maxBrightness;
-}
-
-function computePulseOxLedCurrents(pulseOxSensor, x, netIndex) {
-  const readDiodeMa = (d) => {
-    if (!d || d.state !== 'on') return 0;
-    const idx1 = netIndex.get(d.net1);
-    const idx2 = netIndex.get(d.net2);
-    if (idx1 == null || idx2 == null) return 0;
-    return Math.max(0, (x[idx1] - x[idx2] - d.vf) / d.rOn) * 1000;
-  };
-  return {
-    redCurrentMa: readDiodeMa(pulseOxSensor?.redDiode),
-    irCurrentMa: readDiodeMa(pulseOxSensor?.irDiode)
-  };
-}
 
 /**
  * Solves the DC steady-state operating point of the breadboard circuit using MNA.
@@ -527,6 +498,10 @@ export function solveDcCircuit({
     const currentMa = currentA * 1000;
     const reverseBiased = Boolean(bothValid && voltageDrop < -0.1);
 
+    if (d.isPulseOxPd) {
+      continue;
+    }
+
     if (d.isPulseOxLed) {
       if (currentMa > 35) {
         diagnostics.push({
@@ -655,6 +630,7 @@ export function solveDcCircuit({
         irCurrentMa: pulseOxCurrents.irCurrentMa,
         redLit: Boolean(pulseOxEval?.redLit),
         irLit: Boolean(pulseOxEval?.irLit),
+        pdForwardBiased: Boolean(elements.pulseOxSensor.pdDiode?.state === 'on'),
         iPhUa: (pulseOxEval?.iPhAmps || 0) * 1e6,
         ratioR: pulseOxEval?.ratioR ?? null,
         fingerPresent: Boolean(elements.pulseOxSensor.config.fingerPresent),

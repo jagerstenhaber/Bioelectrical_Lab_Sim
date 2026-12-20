@@ -318,3 +318,136 @@ test('normalizeSimConfig preserves vpsEnabled and BenchController handles [V] sh
   bench.workspaceManager = null;
   bench.destroy();
 });
+
+test('BenchController resetForCleanBoard, PWM live stepping, DMM VAC tick, and unmounted updateArduinoUI notification', () => {
+  const catalogMap = new Map([
+    [
+      'arduino-nano',
+      {
+        id: 'arduino-nano',
+        name: 'Arduino Nano',
+        placement: 'footprint',
+        pins: [
+          { id: 'A0', label: 'A0', dx: 3, dy: 6, role: 'analog' },
+          { id: 'D9', label: 'D9', dx: 4, dy: 6, role: 'digital' },
+          { id: 'GND_TOP', label: 'GND', dx: 13, dy: 0, role: 'ground' },
+          { id: 'GND_BOT', label: 'GND', dx: 13, dy: 6, role: 'ground' }
+        ],
+        internalNets: []
+      }
+    ],
+    [
+      'resistor-10k-1pct',
+      {
+        id: 'resistor-10k-1pct',
+        name: '10k Resistor',
+        placement: 'two-lead',
+        value: 10000,
+        unit: 'ohm',
+        pins: [{ id: 'P1', label: 'P1' }, { id: 'P2', label: 'P2' }]
+      }
+    ],
+    [
+      'cap-100nf',
+      {
+        id: 'cap-100nf',
+        name: '100nF Capacitor',
+        placement: 'two-lead',
+        value: 1e-7,
+        unit: 'F',
+        pins: [{ id: 'P1', label: 'P1' }, { id: 'P2', label: 'P2' }]
+      }
+    ]
+  ]);
+  const bb = new BreadboardModel({ elvisMode: false });
+  const baseParts = [{ id: 'nano_1', partId: 'arduino-nano', anchorHoleId: 'd2', rotation: 0 }];
+  const baseConn = analyzeCircuit(bb, baseParts, [], catalogMap);
+  const a0Hole = baseConn.getPinHole('nano_1', 'A0');
+  const d9Hole = baseConn.getPinHole('nano_1', 'D9');
+  const gndHole = baseConn.getPinHole('nano_1', 'GND_TOP');
+  const realParts = [
+    ...baseParts,
+    { id: 'r1', partId: 'resistor-10k-1pct', pinHoles: { P1: `a${d9Hole.col}`, P2: 'a25' } },
+    { id: 'c1', partId: 'cap-100nf', pinHoles: { P1: 'b25', P2: `b${gndHole.col}` } }
+  ];
+  const wires = [{ id: 'w_a0', holeA: a0Hole.id, holeB: 'c25', colorName: 'Green' }];
+  const realConn = analyzeCircuit(bb, realParts, wires, catalogMap);
+
+  let labNotifyCount = 0;
+  let runnerStopped = 0;
+  let runnerReset = 0;
+  let dmmUpdated = 0;
+
+  const bench = createBenchController({
+    getBoardContext: () => ({
+      breadboard: bb,
+      connectivity: realConn,
+      placedParts: realParts,
+      wires,
+      catalogMap,
+      runtimeOverlayLayer: null
+    }),
+    onLabContextChanged: () => {
+      labNotifyCount += 1;
+    }
+  });
+  bench.workspaceManager = {
+    isInstrumentVisible: (id) => id === 'dmm',
+    updateBenchControls() {}
+  };
+  bench.arduinoInstrument = null; // explicitly unmounted
+  bench.dmmInstrument = {
+    update: () => {
+      dmmUpdated += 1;
+    },
+    setRunning() {}
+  };
+  bench.dmmState = { ...bench.dmmState, mode: 'VAC', running: true, probeRed: 'c25', probeBlack: gndHole.id };
+
+  // 1. updateArduinoUI() must still notify guided lab even when arduinoInstrument is unmounted
+  bench.updateArduinoUI();
+  assert.equal(labNotifyCount, 1);
+
+  // 2. Active Arduino PWM + RC capacitor triggers live stepping & runFastArduinoTick updates DMM VAC
+  bench.simConfig.powered = true;
+  bench.simConfig.arduinoPinStates = {
+    D9: { mode: 'PWM', dutyCycle: 128, freqHz: 490 }
+  };
+  let elapsedMs = 2;
+  bench.arduinoRunner = {
+    getElapsedMs: () => elapsedMs,
+    getState: () => ({
+      running: true,
+      elapsedMs,
+      pinStates: { D9: { mode: 'PWM', dutyCycle: 128, freqHz: 490 } }
+    }),
+    stop: () => {
+      runnerStopped += 1;
+    },
+    reset: () => {
+      runnerReset += 1;
+    }
+  };
+  const vPwm = bench.readArduinoPinVoltage('A0');
+  assert.ok(Number.isFinite(vPwm), `Expected finite live stepped PWM RC voltage, got ${vPwm}`);
+  assert.ok(bench.arduinoLiveStepper, 'Expected live capacitor stepper to be initialized for active PWM + RC');
+  dmmUpdated = 0;
+  bench.runFastArduinoTick();
+  assert.ok(dmmUpdated >= 1, 'Expected runFastArduinoTick to refresh visible DMM in VAC mode');
+
+  // 3. resetForCleanBoard clears stale FGEN, ARB, USB isolator, and stops/resets runner
+  bench.simConfig.fgen.enabled = true;
+  bench.simConfig.arb.running = true;
+  bench.simConfig.usbIsolatorEnabled = true;
+  bench.resetForCleanBoard({ usbIsolatorEnabled: false });
+  assert.equal(bench.simConfig.fgen.enabled, false);
+  assert.equal(bench.simConfig.arb.running, false);
+  assert.equal(bench.simConfig.usbIsolatorEnabled, false);
+  assert.equal(runnerReset, 1);
+  assert.equal(runnerStopped, 0);
+
+  bench.arduinoRunner = null;
+  bench.workspaceManager = null;
+  bench.destroy();
+});
+
