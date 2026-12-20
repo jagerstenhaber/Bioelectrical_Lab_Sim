@@ -140,12 +140,18 @@ export function createDefaultScopeConfig(overrides = {}) {
   };
 }
 
-function pickVoltsPerDivForMetrics(metrics, fallback = 1) {
+function pickVoltsPerDivForMetrics(metrics, fallback = 1, coupling = 'DC') {
+  if (coupling === 'GND') return fallback;
   if (!metrics || typeof metrics !== 'object') return fallback;
   const vpp = Number.isFinite(metrics.vpp) ? Math.max(0, metrics.vpp) : 0;
   const vMin = Number.isFinite(metrics.vMin) ? metrics.vMin : 0;
   const vMax = Number.isFinite(metrics.vMax) ? metrics.vMax : 0;
-  const maxAbs = Math.max(Math.abs(vMin), Math.abs(vMax));
+  const maxAbs =
+    coupling === 'AC'
+      ? Number.isFinite(metrics.vAvg)
+        ? Math.max(Math.abs(vMin - metrics.vAvg), Math.abs(vMax - metrics.vAvg))
+        : vpp / 2
+      : Math.max(Math.abs(vMin), Math.abs(vMax));
 
   // Target ~4–6 vertical divisions peak-to-peak across the 8-div screen,
   // while keeping DC-offset peaks within ±3.8 divisions.
@@ -174,11 +180,19 @@ function pickVoltsPerDivForMetrics(metrics, fallback = 1) {
  * @param {object|null} [params.ch0Metrics]
  * @param {object|null} [params.ch1Metrics]
  * @param {number|null} [params.fgenFreqHz]
+ * @param {string} [params.ch0Coupling='DC']
+ * @param {string} [params.ch1Coupling='DC']
  * @returns {{ ch0VoltsPerDiv: number, ch1VoltsPerDiv: number, timePerDiv: number, triggerLevel: number }}
  */
-export function computeAutoscale({ ch0Metrics = null, ch1Metrics = null, fgenFreqHz = null } = {}) {
-  const ch0VoltsPerDiv = pickVoltsPerDivForMetrics(ch0Metrics, 1);
-  const ch1VoltsPerDiv = pickVoltsPerDivForMetrics(ch1Metrics, 1);
+export function computeAutoscale({
+  ch0Metrics = null,
+  ch1Metrics = null,
+  fgenFreqHz = null,
+  ch0Coupling = 'DC',
+  ch1Coupling = 'DC'
+} = {}) {
+  const ch0VoltsPerDiv = pickVoltsPerDivForMetrics(ch0Metrics, 1, ch0Coupling);
+  const ch1VoltsPerDiv = pickVoltsPerDivForMetrics(ch1Metrics, 1, ch1Coupling);
 
   const detectedFreq =
     (Number.isFinite(ch0Metrics?.freqHz) && ch0Metrics.freqHz > 0 ? ch0Metrics.freqHz : null) ||
@@ -207,14 +221,29 @@ export function computeAutoscale({ ch0Metrics = null, ch1Metrics = null, fgenFre
     timePerDiv = bestStep;
   }
 
-  const trigMetrics =
-    (ch0Metrics && Number.isFinite(ch0Metrics.vpp) && ch0Metrics.vpp > 1e-4 ? ch0Metrics : null) ||
-    (ch1Metrics && Number.isFinite(ch1Metrics.vpp) && ch1Metrics.vpp > 1e-4 ? ch1Metrics : null) ||
-    ch0Metrics ||
-    ch1Metrics;
+  let trigMetrics = null;
+  let trigCoupling = 'DC';
+  if (ch0Metrics && Number.isFinite(ch0Metrics.vpp) && ch0Metrics.vpp > 1e-4) {
+    trigMetrics = ch0Metrics;
+    trigCoupling = ch0Coupling;
+  } else if (ch1Metrics && Number.isFinite(ch1Metrics.vpp) && ch1Metrics.vpp > 1e-4) {
+    trigMetrics = ch1Metrics;
+    trigCoupling = ch1Coupling;
+  } else if (ch0Metrics) {
+    trigMetrics = ch0Metrics;
+    trigCoupling = ch0Coupling;
+  } else if (ch1Metrics) {
+    trigMetrics = ch1Metrics;
+    trigCoupling = ch1Coupling;
+  }
 
   let triggerLevel = 0;
-  if (trigMetrics && Number.isFinite(trigMetrics.vAvg)) {
+  if (
+    trigCoupling !== 'AC' &&
+    trigCoupling !== 'GND' &&
+    trigMetrics &&
+    Number.isFinite(trigMetrics.vAvg)
+  ) {
     triggerLevel = clamp(Number(trigMetrics.vAvg.toFixed(2)), -15, 15);
   }
 

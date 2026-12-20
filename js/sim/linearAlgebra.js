@@ -47,7 +47,7 @@ export function createDefaultFgenConfig(overrides = {}) {
     ? clamp(safe.dcOffsetV, -5, 5)
     : DEFAULT_FGEN_CONFIG.dcOffsetV;
   const dutyCycle = Number.isFinite(safe.dutyCycle)
-    ? clamp(safe.dutyCycle, 10, 90)
+    ? clamp(safe.dutyCycle, 5, 95)
     : DEFAULT_FGEN_CONFIG.dutyCycle;
   const probeHole =
     typeof safe.probeHole === 'string' && safe.probeHole.trim().length > 0
@@ -269,7 +269,7 @@ export function getWaveformDcMean(fgen) {
       ? cfg.amplitudeVpp
       : DEFAULT_FGEN_CONFIG.amplitudeVpp;
     const dutyCycle = Number.isFinite(cfg.dutyCycle)
-      ? clamp(cfg.dutyCycle, 10, 90)
+      ? clamp(cfg.dutyCycle, 5, 95)
       : DEFAULT_FGEN_CONFIG.dutyCycle;
     return dcOffsetV + (dutyCycle / 50 - 1) * (amplitudeVpp / 2);
   }

@@ -2,7 +2,8 @@ import {
   DEFAULT_FGEN_CONFIG,
   clamp,
   createDefaultFgenConfig,
-  getWaveformDcMean
+  getWaveformDcMean,
+  solveLinearSystem
 } from './linearAlgebra.js';
 import {
   DEFAULT_EMG_CONFIG,
@@ -50,6 +51,9 @@ export const SOLVER_CONSTANTS = Object.freeze({
   OPAMP_A_OL: 1e5,
   OPAMP_GBW_HZ: 1e6,
   AD620_GAIN_OHMS: 49400,
+  AD620_MAX_GAIN: 10000,
+  AD620_GBW_HZ: 1.2e7,
+  AD620_MAX_BW_HZ: 1e6,
   DIODE_PARAMS
 });
 
@@ -255,48 +259,144 @@ function getLoadCellResistors(breadboard, stripToNet, loadCellForceGrams) {
  * @param {object} connectivity
  * @returns {{ rgOhms: number, gain: number }}
  */
-export function computeAd620Gain(inamp, passiveResistors, partMeta, connectivity) {
-  if (!inamp.netRg1 || !inamp.netRg2 || inamp.netRg1 === inamp.netRg2) {
+export function computeBoardLedBrightness(currentMa) {
+  return clamp((currentMa - 0.2) / 15, 0, 1);
+}
+
+export function computeMaxBoardLedBrightness(diodes, x, netIndex) {
+  let maxBrightness = 0;
+  for (const d of diodes) {
+    if (!d.isLed || d.isPulseOxLed || d.state !== 'on') continue;
+    const idx1 = netIndex.get(d.net1);
+    const idx2 = netIndex.get(d.net2);
+    if (idx1 == null || idx2 == null) continue;
+    const iMa = Math.max(0, (x[idx1] - x[idx2] - d.vf) / d.rOn) * 1000;
+    const brightness = computeBoardLedBrightness(iMa);
+    if (brightness > maxBrightness) maxBrightness = brightness;
+  }
+  return maxBrightness;
+}
+
+export function computePulseOxLedCurrents(pulseOxSensor, x, netIndex) {
+  const readDiodeMa = (d) => {
+    if (!d || d.state !== 'on') return 0;
+    const idx1 = netIndex.get(d.net1);
+    const idx2 = netIndex.get(d.net2);
+    if (idx1 == null || idx2 == null) return 0;
+    return Math.max(0, (x[idx1] - x[idx2] - d.vf) / d.rOn) * 1000;
+  };
+  return {
+    redCurrentMa: readDiodeMa(pulseOxSensor?.redDiode),
+    irCurrentMa: readDiodeMa(pulseOxSensor?.irDiode)
+  };
+}
+
+/**
+ * Computes AD620 gain from the effective resistive network spanning RG1 (pin 1) and RG2 (pin 8).
+ * Handles shorted RG (R_G = 0 -> max gain), single resistors, parallel/series networks,
+ * and potentiometer rheostats or isolated-wiper pots.
+ * @param {object} inamp
+ * @param {Array<object>} passiveResistors
+ * @param {Map<string, object>} _partMeta
+ * @param {object} _connectivity
+ * @param {Set<string> | null} [excludeNets=null] Intermediate rail/source nets excluded from traversal
+ * @returns {{ rgOhms: number, gain: number }}
+ */
+export function computeAd620Gain(
+  inamp,
+  passiveResistors,
+  _partMeta,
+  _connectivity,
+  excludeNets = null
+) {
+  if (!inamp.netRg1 || !inamp.netRg2) {
+    return { rgOhms: Infinity, gain: 1 };
+  }
+  if (inamp.netRg1 === inamp.netRg2) {
+    return { rgOhms: 0, gain: SOLVER_CONSTANTS.AD620_MAX_GAIN };
+  }
+
+  const adj = new Map();
+  const addEdge = (a, b, ohms) => {
+    if (!adj.has(a)) adj.set(a, []);
+    adj.get(a).push({ to: b, g: 1 / ohms });
+  };
+
+  for (const r of passiveResistors) {
+    if (r.conductive === false) continue;
+    if (!(r.ohms > 0 && r.ohms < 1e8)) continue;
+    if (!r.netA || !r.netB || r.netA === r.netB) continue;
+    const isEndA = r.netA === inamp.netRg1 || r.netA === inamp.netRg2;
+    const isEndB = r.netB === inamp.netRg1 || r.netB === inamp.netRg2;
+    if (excludeNets && ((!isEndA && excludeNets.has(r.netA)) || (!isEndB && excludeNets.has(r.netB)))) {
+      continue;
+    }
+    addEdge(r.netA, r.netB, r.ohms);
+    addEdge(r.netB, r.netA, r.ohms);
+  }
+
+  if (!adj.has(inamp.netRg1) || !adj.has(inamp.netRg2)) {
     return { rgOhms: Infinity, gain: 1 };
   }
 
-  let gParallel = 0;
-  for (const r of passiveResistors) {
-    if (r.conductive === false) continue;
-    if (
-      (r.netA === inamp.netRg1 && r.netB === inamp.netRg2) ||
-      (r.netA === inamp.netRg2 && r.netB === inamp.netRg1)
-    ) {
-      if (r.ohms > 0 && r.ohms < 1e8) {
-        gParallel += 1 / r.ohms;
+  // BFS from RG1 to collect reachable component (stopping at RG2, treated as 0 V reference)
+  const visited = new Set([inamp.netRg1]);
+  const queue = [inamp.netRg1];
+  let reachedRg2 = false;
+  while (queue.length > 0) {
+    const cur = queue.shift();
+    for (const edge of adj.get(cur) || []) {
+      if (edge.to === inamp.netRg2) {
+        reachedRg2 = true;
+        continue;
+      }
+      if (!visited.has(edge.to)) {
+        visited.add(edge.to);
+        queue.push(edge.to);
       }
     }
   }
 
-  // Also handle a pot placed across RG1 and RG2 with WIPER left unconnected to any other part/wire
-  for (const meta of partMeta.values()) {
-    if (meta.kind === 'pot' && meta.net1 && meta.net3 && meta.netW) {
-      const acrossRg =
-        (meta.net1 === inamp.netRg1 && meta.net3 === inamp.netRg2) ||
-        (meta.net1 === inamp.netRg2 && meta.net3 === inamp.netRg1);
-      const wiperNet = connectivity.nets.get(meta.netW);
-      const wiperIsolated =
-        meta.netW !== inamp.netRg1 &&
-        meta.netW !== inamp.netRg2 &&
-        wiperNet &&
-        wiperNet.wires.size === 0 &&
-        wiperNet.pins.length === 1;
-      if (acrossRg && wiperIsolated) {
-        gParallel += 1 / meta.totalR;
+  if (!reachedRg2) {
+    return { rgOhms: Infinity, gain: 1 };
+  }
+
+  const unknowns = Array.from(visited);
+  const idxMap = new Map(unknowns.map((netId, idx) => [netId, idx]));
+  const m = unknowns.length;
+  const A = createZeroMatrix(m);
+  const b = new Float64Array(m);
+
+  for (let i = 0; i < m; i++) {
+    const u = unknowns[i];
+    for (const edge of adj.get(u) || []) {
+      A[i][i] += edge.g;
+      if (edge.to !== inamp.netRg2) {
+        const j = idxMap.get(edge.to);
+        if (j != null) {
+          A[i][j] -= edge.g;
+        }
       }
     }
   }
 
-  if (gParallel > 0) {
-    const rgOhms = 1 / gParallel;
-    return { rgOhms, gain: 1 + SOLVER_CONSTANTS.AD620_GAIN_OHMS / rgOhms };
+  // Inject 1 A into RG1 with RG2 grounded -> V(RG1) equals R_eq
+  const idxRg1 = idxMap.get(inamp.netRg1);
+  b[idxRg1] = 1.0;
+
+  const sol = solveLinearSystem(A, b);
+  const rgOhms = sol ? sol[idxRg1] : Infinity;
+  if (!Number.isFinite(rgOhms)) {
+    return { rgOhms: Infinity, gain: 1 };
   }
-  return { rgOhms: Infinity, gain: 1 };
+  if (rgOhms <= 0) {
+    return { rgOhms: 0, gain: SOLVER_CONSTANTS.AD620_MAX_GAIN };
+  }
+  const gain = Math.min(
+    SOLVER_CONSTANTS.AD620_MAX_GAIN,
+    1 + SOLVER_CONSTANTS.AD620_GAIN_OHMS / rgOhms
+  );
+  return { rgOhms, gain };
 }
 
 /**
@@ -494,8 +594,26 @@ export function extractCircuitElements({
           }
         : null;
 
+    const pdDiode =
+      netPdA && netPdK && netPdA !== netPdK
+        ? {
+            inst: { id: '__pulseox_pd_junction__', partId: 'pulseox-photodiode' },
+            partDef: { name: 'Pulse-Ox Photodiode Junction' },
+            net1: netPdA,
+            net2: netPdK,
+            vf: 0.65,
+            rOn: 20,
+            rOff: 1e9,
+            isLed: false,
+            isPulseOxPd: true,
+            state: 'off',
+            everConducted: false
+          }
+        : null;
+
     if (redDiode) diodes.push(redDiode);
     if (irDiode) diodes.push(irDiode);
+    if (pdDiode) diodes.push(pdDiode);
 
     pulseOxSensor = {
       netRedA,
@@ -505,6 +623,7 @@ export function extractCircuitElements({
       netPdK,
       redDiode,
       irDiode,
+      pdDiode,
       rShuntOhms: SOLVER_CONSTANTS.R_PD_SHUNT,
       config: createDefaultPulseOxConfig(config.pulseOx)
     };
@@ -778,13 +897,26 @@ export function extractCircuitElements({
         vVsN: null,
         rgOhms: Infinity,
         gain: 1,
+        gbwHz: SOLVER_CONSTANTS.AD620_GBW_HZ,
+        maxBwHz: SOLVER_CONSTANTS.AD620_MAX_BW_HZ,
+        vDiffIntPrev: 0,
         state: 'linear'
       });
     }
   }
 
+  const rgExcludeNets = new Set(groundNets);
+  for (const src of dcSources) {
+    if (src?.netId) rgExcludeNets.add(src.netId);
+  }
   for (const inamp of inamps) {
-    const { rgOhms, gain } = computeAd620Gain(inamp, passiveResistors, partMeta, connectivity);
+    const { rgOhms, gain } = computeAd620Gain(
+      inamp,
+      passiveResistors,
+      partMeta,
+      connectivity,
+      rgExcludeNets
+    );
     inamp.rgOhms = rgOhms;
     inamp.gain = gain;
   }
@@ -1213,6 +1345,65 @@ export function computeOpAmpAcGain(op, freqHz) {
 }
 
 /**
+ * Returns the closed-loop -3 dB bandwidth of an AD620 instrumentation amplifier in Hz,
+ * capped at maxBwHz (1 MHz at G = 1) and rolling off as gbwHz / gain (120 kHz @ G = 100).
+ * @param {object} ia
+ * @returns {number}
+ */
+export function computeInAmpBandwidthHz(ia) {
+  const gbwHz = Number.isFinite(ia?.gbwHz) && ia.gbwHz > 0 ? ia.gbwHz : 0;
+  if (!gbwHz) return 0;
+  const maxBwHz =
+    Number.isFinite(ia?.maxBwHz) && ia.maxBwHz > 0
+      ? ia.maxBwHz
+      : SOLVER_CONSTANTS.AD620_MAX_BW_HZ;
+  const gain = Math.max(1, Number.isFinite(ia?.gain) ? ia.gain : 1);
+  return Math.min(maxBwHz, gbwHz / gain);
+}
+
+/**
+ * Computes complex single-pole AD620 differential gain G / (1 + j * f / f_3dB).
+ * @param {object} ia
+ * @param {number} freqHz
+ * @returns {{ real: number, imag: number }}
+ */
+export function computeInAmpAcGain(ia, freqHz) {
+  const gain = Number.isFinite(ia?.gain) ? ia.gain : 1;
+  const fBw = computeInAmpBandwidthHz(ia);
+  if (!fBw || !Number.isFinite(freqHz) || freqHz <= 0) {
+    return { real: gain, imag: 0 };
+  }
+  const x = freqHz / fBw;
+  const invDenom = 1 / (1 + x * x);
+  return {
+    real: gain * invDenom,
+    imag: -gain * x * invDenom
+  };
+}
+
+/**
+ * Computes Backward-Euler single-pole AD620 differential gain parameters { gEff, gamma }
+ * for time step stepDt (seconds).
+ * @param {object} ia
+ * @param {number | null | undefined} stepDt
+ * @returns {{ gEff: number, gamma: number }}
+ */
+export function computeInAmpTransientParams(ia, stepDt) {
+  const gain = Number.isFinite(ia?.gain) ? ia.gain : 1;
+  const fBw = computeInAmpBandwidthHz(ia);
+  if (!fBw || !Number.isFinite(stepDt) || stepDt <= 0) {
+    return { gEff: gain, gamma: 0 };
+  }
+  const tau = 1 / (2 * Math.PI * fBw);
+  const ratio = tau / stepDt;
+  const invAlpha = 1 / (1 + ratio);
+  return {
+    gEff: gain * invAlpha,
+    gamma: ratio * invAlpha
+  };
+}
+
+/**
  * Evaluates piecewise-linear state transitions for diodes/LEDs, Dual Op-Amp rails, and AD620 rails.
  * @returns {boolean} True if any nonlinear device switched state
  */
@@ -1294,7 +1485,9 @@ export function updateNonlinearStates(
 
     const refNonFloating = Boolean(ia.netRef && nonFloatingNets.has(ia.netRef));
     const vRef = refNonFloating ? x[netIndex.get(ia.netRef)] : (ia.vVsP + ia.vVsN) / 2;
-    const vIdeal = ia.gain * (x[idxP] - x[idxN]) + vRef;
+    const { gEff, gamma } = computeInAmpTransientParams(ia, stepDt);
+    const vDiffPrev = Number.isFinite(ia.vDiffIntPrev) ? ia.vDiffIntPrev : 0;
+    const vIdeal = gEff * (x[idxP] - x[idxN]) + gamma * vDiffPrev + vRef;
     const vOut = x[idxO];
 
     if (ia.state === 'linear') {
@@ -1382,7 +1575,14 @@ export function stampOpAmpStage(
 /**
  * Stamps an AD620 In-Amp (optional input impedance + linear/clamped output) into (A, b).
  */
-export function stampInAmp(A, b, ia, netIndex, nonFloatingRefNets, { stampInput = true } = {}) {
+export function stampInAmp(
+  A,
+  b,
+  ia,
+  netIndex,
+  nonFloatingRefNets,
+  { stampInput = true, stepDt = null } = {}
+) {
   const idxP = netIndex.get(ia.netInP);
   const idxN = netIndex.get(ia.netInN);
   const idxO = netIndex.get(ia.netOut);
@@ -1400,9 +1600,13 @@ export function stampInAmp(A, b, ia, netIndex, nonFloatingRefNets, { stampInput 
   const vRefDefault = (ia.vVsP + ia.vVsN) / 2;
 
   if (ia.state === 'linear' && idxP != null && idxN != null) {
+    const { gEff, gamma } = computeInAmpTransientParams(ia, stepDt);
     A[idxO][idxO] += gOut;
-    A[idxO][idxP] -= gOut * ia.gain;
-    A[idxO][idxN] += gOut * ia.gain;
+    A[idxO][idxP] -= gOut * gEff;
+    A[idxO][idxN] += gOut * gEff;
+    if (gamma > 0 && Number.isFinite(ia.vDiffIntPrev)) {
+      b[idxO] += gOut * gamma * ia.vDiffIntPrev;
+    }
     if (refNonFloating && idxRef != null) {
       A[idxO][idxRef] -= gOut;
     } else {
@@ -1418,7 +1622,7 @@ export function stampInAmp(A, b, ia, netIndex, nonFloatingRefNets, { stampInput 
 }
 
 /**
- * Returns true if any time-varying stimulus (EMG, FGEN, Pulse-Ox with finger, or LED-linked PPG LDR with finger) is active.
+ * Returns true if any time-varying stimulus (EMG, FGEN, ARB, active Arduino PWM, Pulse-Ox with finger, or LED-linked PPG LDR with finger) is active.
  * @param {object} [params]
  * @param {object} [params.breadboard]
  * @param {Array<object>} [params.placedParts]
@@ -1434,6 +1638,26 @@ export function hasTimeVaryingStimulus({ breadboard, placedParts = [], simConfig
       const ch = simConfig.arb[chKey];
       if (ch?.enabled && getArbChannelSamples(ch).count > 0) {
         return true;
+      }
+    }
+  }
+
+  const rawPins = simConfig?.arduinoPinStates;
+  if (rawPins && typeof rawPins === 'object') {
+    const isActivePwmState = (st) =>
+      st &&
+      typeof st === 'object' &&
+      st.mode === 'PWM' &&
+      Number.isFinite(st.dutyCycle) &&
+      st.dutyCycle > 0 &&
+      st.dutyCycle < 255;
+    for (const val of Object.values(rawPins)) {
+      if (!val || typeof val !== 'object') continue;
+      if (isActivePwmState(val)) return true;
+      if (!val.mode) {
+        for (const nested of Object.values(val)) {
+          if (isActivePwmState(nested)) return true;
+        }
       }
     }
   }

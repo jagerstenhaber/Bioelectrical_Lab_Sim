@@ -648,3 +648,55 @@ test('7. solveBodeSweep handles LED-PPG photoresistor RC divider and Pulse-Ox TI
   }
 });
 
+test('Forward-biased Pulse-Ox photodiode clamps near 0.65 V, sets pdForwardBiased, and drops AC impedance', () => {
+  const bb = new BreadboardModel({ elvisMode: true, pulseOxMode: true });
+  const placedParts = [
+    { id: 'rSeries', partId: 'resistor-1k-1pct', pinHoles: { P1: 'a10', P2: 'a14' } }
+  ];
+  const wires = [
+    // Forward bias: +5 V -> 1 kΩ -> PD_A, PD_K -> GND
+    { id: 'w_vcc', holeA: 'ELV_54A', holeB: 'e10', colorName: 'Red' },
+    { id: 'w_pda', holeA: 'e14', holeB: 'POX_PD_A_A', colorName: 'Orange' },
+    { id: 'w_pdk', holeA: 'POX_PD_K_A', holeB: 'ELV_49A', colorName: 'Black' }
+  ];
+  const conn = analyzeCircuit(bb, placedParts, wires, CATALOG);
+  const dc = solveDcCircuit({
+    breadboard: bb,
+    connectivity: conn,
+    placedParts,
+    wires,
+    catalogMap: CATALOG,
+    simConfig: { powered: true }
+  });
+  assert.equal(dc.converged, true);
+  assert.equal(dc.pulseOxResult?.pdForwardBiased, true);
+  const vPd = dc.getHoleVoltage('c14');
+  assertApprox(vPd, 0.65, 0.15, 'Forward-biased PD clamp voltage');
+
+  // Verify AC Bode sees low dynamic resistance (attenuated signal across 1k : ~20Ω divider)
+  const bodeWires = [
+    { id: 'w_fgen', holeA: 'ELV_33A', holeB: 'e10', colorName: 'Yellow' },
+    { id: 'w_ai0', holeA: 'ELV_1A', holeB: 'd10', colorName: 'Green' },
+    { id: 'w_ai1', holeA: 'ELV_3A', holeB: 'd14', colorName: 'Blue' },
+    { id: 'w_pda', holeA: 'e14', holeB: 'POX_PD_A_A', colorName: 'Orange' },
+    { id: 'w_pdk', holeA: 'POX_PD_K_A', holeB: 'ELV_49A', colorName: 'Black' }
+  ];
+  const bode = solveBodeSweep({
+    breadboard: bb,
+    placedParts,
+    wires: bodeWires,
+    catalogMap: CATALOG,
+    simConfig: {
+      powered: true,
+      fgen: { enabled: true, waveform: 'sine', frequencyHz: 1000, amplitudeVpp: 0.1, dcOffsetV: 5.0 }
+    },
+    bodeConfig: { startFreqHz: 100, stopFreqHz: 10000, stepsPerDecade: 10, inputSource: 'AI0', outputSource: 'AI1' }
+  });
+  assert.equal(bode.valid, true);
+  assert.ok(
+    bode.passbandGainDb < -20,
+    `Expected forward-biased PD to shunt AC signal (< -20 dB), got ${bode.passbandGainDb.toFixed(2)} dB`
+  );
+});
+
+

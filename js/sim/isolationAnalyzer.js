@@ -37,6 +37,20 @@ const ELVIS_MAINS_STRIP_IDS = Object.freeze([
   'ELVIS_ROW_54' // +5V
 ]);
 
+const ELVIS_MAINS_SIGNAL_STRIP_IDS = Object.freeze([
+  'ELVIS_ROW_1', 'ELVIS_ROW_2',   // AI 0±
+  'ELVIS_ROW_3', 'ELVIS_ROW_4',   // AI 1±
+  'ELVIS_ROW_5', 'ELVIS_ROW_6',   // AI 2±
+  'ELVIS_ROW_7', 'ELVIS_ROW_8',   // AI 3±
+  'ELVIS_ROW_9', 'ELVIS_ROW_10',  // AI 4±
+  'ELVIS_ROW_11', 'ELVIS_ROW_12', // AI 5±
+  'ELVIS_ROW_13', 'ELVIS_ROW_14', // AI 6±
+  'ELVIS_ROW_15', 'ELVIS_ROW_16', // AI 7±
+  'ELVIS_ROW_31',                 // AO 0
+  'ELVIS_ROW_32',                 // AO 1
+  'ELVIS_ROW_33'                  // FGEN
+]);
+
 const ELVIS_POWER_STRIP_IDS = Object.freeze([
   'ELVIS_ROW_48', // SUPPLY +
   'ELVIS_ROW_50', // SUPPLY -
@@ -422,7 +436,11 @@ function evaluateGalvanicHostIsolation(context) {
     const isolatedBoundaryNets = new Set();
 
     for (const nano of nanoParts) {
-      for (const pinId of NANO_ISOLATION_PIN_IDS) {
+      const nanoDef = lookupPartDef(catalogMap, nano.partId);
+      const pinIds = Array.isArray(nanoDef?.pins) && nanoDef.pins.length > 0
+        ? nanoDef.pins.map((p) => p.id)
+        : NANO_ISOLATION_PIN_IDS;
+      for (const pinId of pinIds) {
         const hole = connectivity.getPinHole(nano.id, pinId);
         if (hole) {
           isolatedBoundaryStrips.add(hole.stripId);
@@ -444,7 +462,7 @@ function evaluateGalvanicHostIsolation(context) {
 
     const elvisMainsStrips = new Set();
     const elvisMainsNets = new Set();
-    for (const stripId of ELVIS_MAINS_STRIP_IDS) {
+    for (const stripId of [...ELVIS_MAINS_STRIP_IDS, ...ELVIS_MAINS_SIGNAL_STRIP_IDS]) {
       if (!breadboard.strips.has(stripId)) continue;
       elvisMainsStrips.add(stripId);
       const netId = stripToNet.get(stripId);
@@ -470,6 +488,67 @@ function evaluateGalvanicHostIsolation(context) {
           bridged = true;
           break;
         }
+      }
+    }
+
+    // Detect active ICs powered by mains-referenced ELVIS rails whose signal pins connect to isolated boundary
+    const ACTIVE_IC_PIN_SPECS = {
+      'inamp-ad620': {
+        supplyPins: ['VS+', 'VS-'],
+        signalPins: ['IN+', 'IN-', 'REF', 'OUT']
+      },
+      'opamp-dual-dip8': {
+        supplyPins: ['VCC', 'GND'],
+        signalPins: ['IN1+', 'IN1-', 'OUT1', 'IN2+', 'IN2-', 'OUT2']
+      }
+    };
+
+    const bridgingIcs = [];
+    for (const inst of placedParts) {
+      const spec = ACTIVE_IC_PIN_SPECS[inst.partId];
+      if (!spec) continue;
+
+      const mainsSupplyStrips = [];
+      for (const pinId of spec.supplyPins) {
+        const h = connectivity.getPinHole(inst.id, pinId);
+        const netId = h ? stripToNet.get(h.stripId) : null;
+        if (!netId) continue;
+        if (elvisMainsNets.has(netId)) {
+          mainsSupplyStrips.push(h.stripId);
+        } else {
+          const rEq = computeEffectiveResistanceToTargets(
+            netId,
+            elvisMainsNets,
+            elements.passiveResistors
+          );
+          if (rEq !== null && rEq < LOW_RESISTANCE_BYPASS_OHMS - 1e-6) {
+            mainsSupplyStrips.push(h.stripId);
+          }
+        }
+      }
+      if (mainsSupplyStrips.length === 0) continue;
+
+      const isolatedSignalStrips = [];
+      for (const pinId of spec.signalPins) {
+        const h = connectivity.getPinHole(inst.id, pinId);
+        const netId = h ? stripToNet.get(h.stripId) : null;
+        if (!netId) continue;
+        if (isolatedBoundaryNets.has(netId)) {
+          isolatedSignalStrips.push(h.stripId);
+        } else {
+          const rEq = computeEffectiveResistanceToTargets(
+            netId,
+            isolatedBoundaryNets,
+            elements.passiveResistors
+          );
+          if (rEq !== null && rEq < LOW_RESISTANCE_BYPASS_OHMS - 1e-6) {
+            isolatedSignalStrips.push(h.stripId);
+          }
+        }
+      }
+      if (isolatedSignalStrips.length > 0) {
+        bridged = true;
+        bridgingIcs.push({ mainsSupplyStrips, isolatedSignalStrips });
       }
     }
 
@@ -508,6 +587,15 @@ function evaluateGalvanicHostIsolation(context) {
         }
       }
 
+      // Connect supply and signal pins of bridging active ICs so wires into/out of them are flagged
+      for (const bic of bridgingIcs) {
+        for (const supStrip of bic.mainsSupplyStrips) {
+          for (const sigStrip of bic.isolatedSignalStrips) {
+            addUndirectedEdge(stripAdj, supStrip, sigStrip, { kind: 'ic-bridge' });
+          }
+        }
+      }
+
       const offendingWireIds = [];
       const seenWireIds = new Set();
 
@@ -534,11 +622,15 @@ function evaluateGalvanicHostIsolation(context) {
         }
       }
 
+      const detail =
+        bridgingIcs.length > 0
+          ? 'A jumper, low-resistance path, or ELVIS-powered active IC bridges the ADuM3160-isolated Arduino Nano or patient electrodes to mains-referenced NI ELVIS II ground/rails/instruments, defeating galvanic isolation.'
+          : 'A jumper or low-resistance connection bridges the ADuM3160-isolated Arduino Nano or patient electrodes to mains-referenced NI ELVIS II ground/rails/instruments, defeating galvanic isolation.';
+
       return {
         status: 'fail',
         summary: 'Isolation Barrier Bridged',
-        detail:
-          'A jumper or low-resistance connection bridges the ADuM3160-isolated Arduino Nano or patient electrodes to mains-referenced NI ELVIS II ground/rails, defeating galvanic isolation.',
+        detail,
         offendingWireIds,
         bridged: true
       };
@@ -873,7 +965,7 @@ function evaluateSecondaryHighpassBlocking(context) {
  * Evaluates Check 3: Patient Electrode DC Rail Fault Check.
  */
 function evaluatePatientRailFault(context) {
-  const { breadboard, placedParts, connectivity, stripToNet, activeSensorSpecs, elements } =
+  const { breadboard, placedParts, connectivity, stripToNet, activeSensorSpecs, elements, simConfig } =
     context;
 
   const powerRailNets = new Set();
@@ -914,11 +1006,31 @@ function evaluatePatientRailFault(context) {
         }
       }
     }
+
+    const activeElvisOutputs = [];
+    if (simConfig?.fgen?.enabled) {
+      activeElvisOutputs.push({ stripId: 'ELVIS_ROW_33', label: 'ELVIS FGEN' });
+    }
+    if (simConfig?.arb?.running && simConfig?.arb?.ao0?.enabled) {
+      activeElvisOutputs.push({ stripId: 'ELVIS_ROW_31', label: 'ELVIS AO 0' });
+    }
+    if (simConfig?.arb?.running && simConfig?.arb?.ao1?.enabled) {
+      activeElvisOutputs.push({ stripId: 'ELVIS_ROW_32', label: 'ELVIS AO 1' });
+    }
+    for (const out of activeElvisOutputs) {
+      const netId = stripToNet.get(out.stripId);
+      if (netId) {
+        powerRailNets.add(netId);
+        if (!railLabelByNet.has(netId)) {
+          railLabelByNet.set(netId, out.label);
+        }
+      }
+    }
   }
 
   const faultedElectrodes = [];
   for (const spec of activeSensorSpecs) {
-    for (const stripId of spec.signalStrips) {
+    for (const stripId of [...(spec.signalStrips || []), ...(spec.refStrips || [])]) {
       const electrodeNet = stripToNet.get(stripId);
       if (!electrodeNet) continue;
 
@@ -958,7 +1070,7 @@ function evaluatePatientRailFault(context) {
   return {
     status: 'pass',
     summary: 'No Direct Power-Rail Shorts',
-    detail: 'No patient-applied signal electrode is shorted or low-resistance coupled (< 100 Ω) to a DC supply rail.'
+    detail: 'No patient-applied electrode (signal or reference) is shorted or low-resistance coupled (< 100 Ω) to a DC supply rail or active voltage source.'
   };
 }
 

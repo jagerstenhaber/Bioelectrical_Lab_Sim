@@ -502,4 +502,99 @@ test('8. Dual Op-Amp GBW (1 MHz) closed-loop -3 dB roll-off scales inversely wit
   assertApprox(fcInv100.freqHz, 1e6 / 101, 350, 'Inv G=-100 -3dB cutoff governed by noise gain 101');
 });
 
+test('9. solveBodeSweep exposes cutoffHz, mutes saturated op-amp AC gain, and rolls off AD620 at high gain', () => {
+  // 9a. RC LPF exposes top-level cutoffHz matching cutoffs[0].freqHz
+  {
+    const bb = new BreadboardModel({ elvisMode: true });
+    const placedParts = [
+      { id: 'r1', partId: 'resistor-1k-1pct', pinHoles: { P1: 'a10', P2: 'a14' } },
+      { id: 'c1', partId: 'cap-100nf', pinHoles: { P1: 'b14', P2: 'b18' } }
+    ];
+    const wires = [
+      { id: 'w_fgen', holeA: 'ELV_33A', holeB: 'e10', colorName: 'Yellow' },
+      { id: 'w_ai0', holeA: 'ELV_1A', holeB: 'd10', colorName: 'Green' },
+      { id: 'w_ai1', holeA: 'ELV_3A', holeB: 'd14', colorName: 'Blue' },
+      { id: 'w_gnd', holeA: 'e18', holeB: 'ELV_49A', colorName: 'Black' }
+    ];
+    const res = solveBodeSweep({
+      breadboard: bb,
+      placedParts,
+      wires,
+      catalogMap: CATALOG,
+      bodeConfig: { startFreqHz: 100, stopFreqHz: 20000, stepsPerDecade: 20, inputSource: 'AI0', outputSource: 'AI1' }
+    });
+    assert.equal(res.valid, true);
+    assert.ok(Number.isFinite(res.cutoffHz));
+    assert.equal(res.cutoffHz, res.cutoffs[0].freqHz);
+    assertApprox(res.cutoffHz, 1591.5, 60, 'top-level cutoffHz');
+  }
+
+  // 9b. Saturated op-amp (DC input +5 V slamming non-inv G=11 to +14.5 V rail) has ~0 small-signal AC gain
+  {
+    const bb = new BreadboardModel({ elvisMode: true });
+    const placedParts = [
+      { id: 'op1', partId: 'opamp-dual-dip8', anchorHoleId: 'e20', rotation: 90 },
+      { id: 'rf', partId: 'resistor-10k-1pct', pinHoles: { P1: 'g20', P2: 'g21' } },
+      { id: 'rg', partId: 'resistor-1k-1pct', pinHoles: { P1: 'h21', P2: 'h30' } }
+    ];
+    const wires = [
+      { id: 'w_vcc', holeA: 'ELV_51A', holeB: 'a20', colorName: 'Red' },
+      { id: 'w_vee', holeA: 'ELV_52A', holeB: 'j23', colorName: 'Blue' },
+      { id: 'w_gnd', holeA: 'ELV_49A', holeB: 'j30', colorName: 'Black' },
+      { id: 'w_fgen', holeA: 'ELV_33A', holeB: 'j22', colorName: 'Yellow' },
+      { id: 'w_ai0', holeA: 'ELV_1A', holeB: 'i22', colorName: 'Green' },
+      { id: 'w_ai1', holeA: 'ELV_3A', holeB: 'j20', colorName: 'Blue' }
+    ];
+    const resSat = solveBodeSweep({
+      breadboard: bb,
+      placedParts,
+      wires,
+      catalogMap: CATALOG,
+      simConfig: {
+        powered: true,
+        fgen: { enabled: true, waveform: 'sine', frequencyHz: 1000, amplitudeVpp: 0.2, dcOffsetV: 5.0 }
+      },
+      bodeConfig: { startFreqHz: 100, stopFreqHz: 10000, stepsPerDecade: 10, inputSource: 'AI0', outputSource: 'AI1' }
+    });
+    assert.equal(resSat.valid, true);
+    assert.ok(
+      resSat.passbandGainDb < -40,
+      `Expected rail-saturated op-amp AC gain < -40 dB, got ${resSat.passbandGainDb.toFixed(2)} dB`
+    );
+  }
+
+  // 9c. AD620 GBW (12 MHz): with RG = 49.4 Ω -> G = 1001 (+60 dB) -> f_-3dB ≈ 12 kHz
+  {
+    const bb = new BreadboardModel({ elvisMode: true });
+    const adCatalog = new Map(CATALOG);
+    adCatalog.set('res-rg-494', { ...CATALOG.get('resistor-100-1pct'), id: 'res-rg-494', value: 49.4 });
+    const placedParts = [
+      { id: 'ia1', partId: 'inamp-ad620', anchorHoleId: 'e28', rotation: 90 },
+      { id: 'rg1', partId: 'res-rg-494', pinHoles: { P1: 'a28', P2: 'j28' } }
+    ];
+    const wires = [
+      { id: 'w_vsp', holeA: 'ELV_51A', holeB: 'a29', colorName: 'Red' },
+      { id: 'w_vsn', holeA: 'ELV_52A', holeB: 'j31', colorName: 'Blue' },
+      { id: 'w_ref', holeA: 'ELV_49A', holeB: 'a31', colorName: 'Black' },
+      { id: 'w_inn', holeA: 'ELV_49B', holeB: 'j29', colorName: 'Black' },
+      { id: 'w_fgen', holeA: 'ELV_33A', holeB: 'j30', colorName: 'Yellow' },
+      { id: 'w_ai0', holeA: 'ELV_1A', holeB: 'i30', colorName: 'Green' },
+      { id: 'w_ai1', holeA: 'ELV_3A', holeB: 'a30', colorName: 'Blue' }
+    ];
+    const resIa = solveBodeSweep({
+      breadboard: bb,
+      placedParts,
+      wires,
+      catalogMap: adCatalog,
+      bodeConfig: { startFreqHz: 100, stopFreqHz: 200000, stepsPerDecade: 30, inputSource: 'AI0', outputSource: 'AI1' }
+    });
+    assert.equal(resIa.valid, true);
+    assertApprox(resIa.passbandGainDb, 20 * Math.log10(1001), 0.2, 'AD620 G=1001 passband gain');
+    const fcIa = resIa.cutoffs.find((c) => c.direction === 'falling');
+    assert.ok(fcIa, 'expected falling -3dB cutoff for AD620 G=1001');
+    assertApprox(fcIa.freqHz, 12e6 / 1001, 500, 'AD620 G=1001 GBW cutoff ~12 kHz');
+  }
+});
+
+
 

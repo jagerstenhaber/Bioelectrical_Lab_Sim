@@ -705,8 +705,51 @@ function injectAwaitOnAsyncCalls(code, asyncFnNames) {
 }
 
 /**
+ * Wrap non-literal initializers for integer/byte scalar declarations so JS floating-point
+ * math preserves Arduino integer truncation semantics. Plain integer literals are left
+ * untouched (e.g. `for (let i = 0; ...)`).
+ *
+ * @param {string} initExpr
+ * @param {string} rawType
+ * @returns {string}
+ */
+function coerceInitializerForType(initExpr, rawType) {
+  const norm = String(rawType || '').replace(/\s+/g, ' ').trim();
+  const isByteType = /^(?:byte|uint8_t|unsigned char)$/.test(norm);
+  const isIntType =
+    /^(?:(?:unsigned|signed)\s+)?(?:int|long|short|word|size_t|int8_t|int16_t|int32_t|uint16_t|uint32_t)$/.test(
+      norm
+    ) || norm === 'signed char';
+
+  if (!isByteType && !isIntType) return initExpr;
+
+  const leading = /^\s*/.exec(initExpr)?.[0] || '';
+  const trailing = /\s*$/.exec(initExpr)?.[0] || '';
+  const expr = initExpr.trim();
+  if (
+    !expr ||
+    /__STR_\d+__|\b(?:INPUT|OUTPUT|INPUT_PULLUP|DEC|HEX|OCT|BIN)\b/.test(expr)
+  ) {
+    return initExpr;
+  }
+
+  if (isByteType) {
+    if (/^\d+$/.test(expr)) {
+      const n = Number(expr);
+      if (n >= 0 && n <= 255) return initExpr;
+    }
+    return `${leading}(Math.trunc(${expr}) & 0xFF)${trailing}`;
+  }
+
+  if (/^[+-]?(?:\d+|0x[0-9a-f]+|0b[01]+)$/i.test(expr)) {
+    return initExpr;
+  }
+  return `${leading}Math.trunc(${expr})${trailing}`;
+}
+
+/**
  * Split a comma-separated declarator list (e.g. `a = 1, b, c = foo(1, 2)`) at top-level commas,
- * and append default initializers to any uninitialized declarators.
+ * coerce integer-typed initializers, and append default initializers to uninitialized declarators.
  *
  * @param {string} rest
  * @param {string} rawType
@@ -748,7 +791,7 @@ function formatVariableDeclarators(rest, rawType) {
     let pDepth = 0;
     let bDepth = 0;
     let cDepth = 0;
-    let hasEq = false;
+    let eqIdx = -1;
     for (let i = 0; i < trimmed.length; i += 1) {
       const ch = trimmed[i];
       if (ch === '(') pDepth += 1;
@@ -757,13 +800,22 @@ function formatVariableDeclarators(rest, rawType) {
       else if (ch === ']' && bDepth > 0) bDepth -= 1;
       else if (ch === '{') cDepth += 1;
       else if (ch === '}' && cDepth > 0) cDepth -= 1;
-      else if (ch === '=' && pDepth === 0 && bDepth === 0 && cDepth === 0) {
-        hasEq = true;
+      else if (
+        ch === '=' &&
+        trimmed[i + 1] !== '=' &&
+        pDepth === 0 &&
+        bDepth === 0 &&
+        cDepth === 0
+      ) {
+        eqIdx = i;
         break;
       }
     }
-    if (hasEq) {
-      return part;
+    if (eqIdx >= 0) {
+      const partEqIdx = leading.length + eqIdx;
+      const lhs = part.slice(0, partEqIdx);
+      const rhs = part.slice(partEqIdx + 1);
+      return `${lhs}=${coerceInitializerForType(rhs, rawType)}`;
     }
     return `${leading}${trimmed} = ${defaultVal}`;
   });
@@ -902,7 +954,10 @@ function hoistFunctionStaticVariables(code) {
     fnBody = fnBody.replace(staticDeclRe, (_, prefix, _indent, rawType, name, init) => {
       const hoistedName = `__static_${staticCounter}_${name}`;
       staticCounter += 1;
-      const initExpr = init !== undefined ? init.trim() : defaultInitializerForType(rawType);
+      const initExpr =
+        init !== undefined
+          ? coerceInitializerForType(init.trim(), rawType).trim()
+          : defaultInitializerForType(rawType);
       hoistedDecls.push(`let ${hoistedName} = ${initExpr};`);
       renameMap.set(name, hoistedName);
       return prefix;
@@ -967,6 +1022,279 @@ function getHeaderLineCount(libraryBindingNames = []) {
   const idx = emptyWrapped.indexOf(marker);
   if (idx < 0) return 0;
   return emptyWrapped.slice(0, idx).split('\n').length - 1;
+}
+
+/**
+ * Return a JS cast wrapper function for a C/Arduino cast type name, or null if not a cast type.
+ * @param {string} typeText
+ * @returns {((expr: string) => string) | null}
+ */
+function getCastWrapper(typeText) {
+  const norm = String(typeText || '').replace(/\s+/g, ' ').trim();
+  if (/^(?:float|double)$/.test(norm)) {
+    return (e) => `Number(${e})`;
+  }
+  if (
+    /^(?:(?:unsigned|signed)\s+)?(?:int|long|short|int8_t|int16_t|int32_t|uint16_t|uint32_t)$/.test(
+      norm
+    )
+  ) {
+    return (e) => `Math.trunc(Number(${e}))`;
+  }
+  if (/^(?:byte|uint8_t|unsigned\s+char)$/.test(norm)) {
+    return (e) => `(Number(${e}) & 0xFF)`;
+  }
+  if (/^(?:bool|boolean)$/.test(norm)) {
+    return (e) => `Boolean(${e})`;
+  }
+  if (/^String$/.test(norm)) {
+    return (e) => `String(${e})`;
+  }
+  return null;
+}
+
+/**
+ * Find the matching `]` for an opening `[` at `openIdx`.
+ * @param {string} code
+ * @param {number} openIdx
+ * @returns {number}
+ */
+function findMatchingBracket(code, openIdx) {
+  let depth = 0;
+  for (let i = openIdx; i < code.length; i += 1) {
+    if (code[i] === '[') depth += 1;
+    else if (code[i] === ']') {
+      depth -= 1;
+      if (depth === 0) return i;
+    }
+  }
+  return -1;
+}
+
+const CAST_PRECEDING_KEYWORDS = new Set([
+  'return',
+  'case',
+  'else',
+  'throw',
+  'delete',
+  'typeof',
+  'await',
+  'yield'
+]);
+
+/**
+ * Return true if a `(` at `openParenIdx` sits in an expression position where a C-style cast
+ * is syntactically legal (not a call argument list like `sizeof(int)` or `foo(int)`).
+ * @param {string} code
+ * @param {number} openParenIdx
+ * @returns {boolean}
+ */
+function canPrecedeCast(code, openParenIdx) {
+  let idx = openParenIdx - 1;
+  while (idx >= 0 && /\s/.test(code[idx])) idx -= 1;
+  if (idx < 0) return true;
+  const ch = code[idx];
+  if (ch === ')' || ch === ']') return false;
+  if (/[A-Za-z0-9_$]/.test(ch)) {
+    let start = idx;
+    while (start > 0 && /[A-Za-z0-9_$]/.test(code[start - 1])) start -= 1;
+    return CAST_PRECEDING_KEYWORDS.has(code.slice(start, idx + 1));
+  }
+  return true;
+}
+
+/**
+ * Scan the operand of a C-style cast starting at `startIdx`, supporting unary prefixes,
+ * chained casts, balanced parenthesized subexpressions, literals, and postfix chains.
+ * Returns the end index (exclusive), or -1 if no valid operand begins at `startIdx`.
+ * @param {string} code
+ * @param {number} startIdx
+ * @returns {number}
+ */
+function parseCastOperandEnd(code, startIdx) {
+  let p = startIdx;
+  while (p < code.length && /\s/.test(code[p])) p += 1;
+
+  while (p < code.length && /[+\-!~]/.test(code[p])) {
+    // Reject `++` / `--`? Keep consuming single unary operators safely.
+    p += 1;
+    while (p < code.length && /\s/.test(code[p])) p += 1;
+  }
+
+  if (p >= code.length) return -1;
+
+  const ch = code[p];
+  if (ch === '(') {
+    const endParen = findMatchingParen(code, p);
+    if (endParen < 0) return -1;
+    const maybeType = code.slice(p + 1, endParen).trim();
+    if (getCastWrapper(maybeType)) {
+      const chainedEnd = parseCastOperandEnd(code, endParen + 1);
+      if (chainedEnd > endParen + 1) {
+        return chainedEnd;
+      }
+    }
+    p = endParen + 1;
+  } else if (/[A-Za-z_$]/.test(ch)) {
+    p += 1;
+    while (p < code.length && /[A-Za-z0-9_$]/.test(code[p])) p += 1;
+  } else if (/\d/.test(ch) || (ch === '.' && /\d/.test(code[p + 1] || ''))) {
+    const rest = code.slice(p);
+    const numMatch = /^(?:0[xX][0-9a-fA-F]+|0[bB][01]+|\d*(?:\.\d+)?(?:[eE][+-]?\d+)?)/.exec(rest);
+    if (!numMatch || numMatch[0].length === 0) return -1;
+    p += numMatch[0].length;
+  } else {
+    return -1;
+  }
+
+  // Consume postfix chain: `.ident`, `[...]`, `(...)`
+  while (p < code.length) {
+    if (code[p] === '.') {
+      let next = p + 1;
+      if (!/[A-Za-z_$]/.test(code[next] || '')) break;
+      next += 1;
+      while (next < code.length && /[A-Za-z0-9_$]/.test(code[next])) next += 1;
+      p = next;
+    } else if (code[p] === '[') {
+      const endBracket = findMatchingBracket(code, p);
+      if (endBracket < 0) break;
+      p = endBracket + 1;
+    } else if (code[p] === '(') {
+      const endCall = findMatchingParen(code, p);
+      if (endCall < 0) break;
+      p = endCall + 1;
+    } else {
+      break;
+    }
+  }
+
+  return p;
+}
+
+/**
+ * Convert C-style casts with balanced parentheses and chained/nested cast support.
+ * @param {string} code
+ * @returns {string}
+ */
+function convertCStyleCasts(code) {
+  let out = '';
+  let i = 0;
+  while (i < code.length) {
+    if (code[i] === '(' && canPrecedeCast(code, i)) {
+      const closeIdx = findMatchingParen(code, i);
+      if (closeIdx >= 0) {
+        const wrapper = getCastWrapper(code.slice(i + 1, closeIdx));
+        if (wrapper) {
+          let targetStart = closeIdx + 1;
+          while (targetStart < code.length && /\s/.test(code[targetStart])) targetStart += 1;
+          const operandEnd = parseCastOperandEnd(code, targetStart);
+          if (operandEnd > targetStart) {
+            const inner = convertCStyleCasts(code.slice(targetStart, operandEnd));
+            out += wrapper(inner);
+            i = operandEnd;
+            continue;
+          }
+        }
+      }
+    }
+    out += code[i];
+    i += 1;
+  }
+  return out;
+}
+
+/**
+ * Split a function argument string at top-level commas.
+ * @param {string} argStr
+ * @returns {string[]}
+ */
+function splitTopLevelArgs(argStr) {
+  const args = [];
+  let pDepth = 0;
+  let bDepth = 0;
+  let cDepth = 0;
+  let cur = '';
+  for (let i = 0; i < argStr.length; i += 1) {
+    const ch = argStr[i];
+    if (ch === '(') pDepth += 1;
+    else if (ch === ')' && pDepth > 0) pDepth -= 1;
+    else if (ch === '[') bDepth += 1;
+    else if (ch === ']' && bDepth > 0) bDepth -= 1;
+    else if (ch === '{') cDepth += 1;
+    else if (ch === '}' && cDepth > 0) cDepth -= 1;
+    if (ch === ',' && pDepth === 0 && bDepth === 0 && cDepth === 0) {
+      args.push(cur);
+      cur = '';
+    } else {
+      cur += ch;
+    }
+  }
+  if (argStr.trim().length > 0 || args.length > 0) {
+    args.push(cur);
+  }
+  return args;
+}
+
+const BIT_MUTATION_ARITY = Object.freeze({
+  bitSet: 2,
+  bitClear: 2,
+  bitWrite: 3
+});
+const ASSIGNABLE_TARGET_RE = /^[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*|\[[^\]]+\])*$/;
+
+/**
+ * Rewrite Arduino bit-mutation macros (`bitSet`, `bitClear`, `bitWrite`) to assign back
+ * to their first argument in place so JS matches C++ reference-macro semantics.
+ * @param {string} code
+ * @returns {string}
+ */
+function rewriteBitMutationMacros(code) {
+  let out = '';
+  let i = 0;
+  while (i < code.length) {
+    if (/[A-Za-z_$]/.test(code[i]) && (i === 0 || !/[A-Za-z0-9_$]/.test(code[i - 1]))) {
+      let end = i + 1;
+      while (end < code.length && /[A-Za-z0-9_$]/.test(code[end])) end += 1;
+      const ident = code.slice(i, end);
+
+      if (Object.prototype.hasOwnProperty.call(BIT_MUTATION_ARITY, ident)) {
+        let prevIdx = i - 1;
+        while (prevIdx >= 0 && /\s/.test(code[prevIdx])) prevIdx -= 1;
+        const prevChar = prevIdx >= 0 ? code[prevIdx] : '';
+        const beforeSlice = code.slice(Math.max(0, prevIdx - 10), prevIdx + 1);
+        const isDeclaration = /\bfunction$/.test(beforeSlice);
+        const isMemberCall = prevChar === '.';
+
+        let p = end;
+        while (p < code.length && /\s/.test(code[p])) p += 1;
+        if (!isDeclaration && !isMemberCall && code[p] === '(') {
+          const closeParen = findMatchingParen(code, p);
+          if (closeParen >= 0) {
+            const args = splitTopLevelArgs(code.slice(p + 1, closeParen));
+            if (args.length === BIT_MUTATION_ARITY[ident]) {
+              const lhs = args[0].trim();
+              if (ASSIGNABLE_TARGET_RE.test(lhs)) {
+                const restArgs = args
+                  .slice(1)
+                  .map((a) => rewriteBitMutationMacros(a.trim()));
+                out += `(${lhs} = ${ident}(${lhs}, ${restArgs.join(', ')}))`;
+                i = closeParen + 1;
+                continue;
+              }
+            }
+          }
+        }
+      }
+
+      out += ident;
+      i = end;
+      continue;
+    }
+
+    out += code[i];
+    i += 1;
+  }
+  return out;
 }
 
 /**
@@ -1120,29 +1448,8 @@ export function transpileArduinoSketch(sourceCode) {
   // 6b. Hoist function-local static variables so state persists across loop() calls.
   code = hoistFunctionStaticVariables(code);
 
-  // 7. Convert C-style casts: (float)5, (int)-x, (int)arr[i], (byte)x, etc.
-  const castTarget =
-    '([+-]?(?:[A-Za-z_$][\\w$]*(?:\\.[A-Za-z_$][\\w$]*|\\[[^\\]]+\\]|\\([^)]*\\))*|\\d+(?:\\.\\d+)?|\\([^)]*\\)))';
-  code = code.replace(
-    new RegExp(`\\(\\s*(?:float|double)\\s*\\)\\s*${castTarget}`, 'g'),
-    'Number($1)'
-  );
-  code = code.replace(
-    new RegExp(
-      `\\(\\s*(?:(?:unsigned|signed)\\s+)?(?:int|long|short|int8_t|int16_t|int32_t|uint16_t|uint32_t)\\s*\\)\\s*${castTarget}`,
-      'g'
-    ),
-    'Math.trunc(Number($1))'
-  );
-  code = code.replace(
-    new RegExp(`\\(\\s*(?:byte|uint8_t|unsigned\\s+char)\\s*\\)\\s*${castTarget}`, 'g'),
-    '(Number($1) & 0xFF)'
-  );
-  code = code.replace(
-    new RegExp(`\\(\\s*(?:bool|boolean)\\s*\\)\\s*${castTarget}`, 'g'),
-    'Boolean($1)'
-  );
-  code = code.replace(new RegExp(`\\(\\s*String\\s*\\)\\s*${castTarget}`, 'g'), 'String($1)');
+  // 7. Convert C-style casts: (float)5, (int)-x, (int)arr[i], (byte)((a + b) * 2), etc.
+  code = convertCStyleCasts(code);
 
   // 8. Convert typed arrays (including multiline `{ ... }` initializers):
   //    int arr[5] = {1, 2, 3, 4, 5}; -> let arr = [1, 2, 3, 4, 5];
@@ -1178,10 +1485,7 @@ export function transpileArduinoSketch(sourceCode) {
     if (!trimmedRest.includes('=') && !trimmedRest.includes(',')) {
       return `${prefix}${indent}${kw} ${trimmedRest} = ${defaultInitializerForType(rawType)}`;
     }
-    if (trimmedRest.includes(',')) {
-      return `${prefix}${indent}${kw} ${formatVariableDeclarators(rest, rawType)}`;
-    }
-    return `${prefix}${indent}${kw} ${rest}`;
+    return `${prefix}${indent}${kw} ${formatVariableDeclarators(rest, rawType)}`;
   });
 
   // 10. Arduino String methods -> JS equivalents.
@@ -1200,6 +1504,9 @@ export function transpileArduinoSketch(sourceCode) {
     /([A-Za-z_$][\w$]*)\.equalsIgnoreCase\(([^)]+)\)/g,
     '(String($1).toLowerCase() === String($2).toLowerCase())'
   );
+
+  // 10b. Rewrite in-place Arduino bit mutation macros (`bitSet`, `bitClear`, `bitWrite`).
+  code = rewriteBitMutationMacros(code);
 
   // 11. Inject cooperative loop guards and await on async calls.
   code = injectLoopGuards(code);
@@ -1664,6 +1971,7 @@ export function createArduinoRunner(options = {}) {
 
   const warnedNonPwmPins = new Set();
   const warnedAnalogOnlyPins = new Set();
+  const warnedNonAnalogReadPins = new Set();
   const activeAbortRejectors = new Set();
 
   let prng = Math.random;
@@ -1904,9 +2212,12 @@ export function createArduinoRunner(options = {}) {
         const prev = pinStates[pinId];
         const prevLed = ledBuiltIn;
         const isHigh = Boolean(val);
-        const nextState = { mode: 'OUTPUT', voltage: isHigh ? 5 : 0 };
+        const isInputMode = !prev || prev.mode === 'INPUT' || prev.mode === 'INPUT_PULLUP';
+        const nextState = isInputMode
+          ? { mode: isHigh ? 'INPUT_PULLUP' : 'INPUT', voltage: isHigh ? 5 : 0 }
+          : { mode: 'OUTPUT', voltage: isHigh ? 5 : 0 };
         pinStates[pinId] = nextState;
-        if (pinId === 'D13') {
+        if (!isInputMode && pinId === 'D13') {
           ledBuiltIn = isHigh;
         }
         if (hasPinStateChanged(prev, nextState, prevLed, ledBuiltIn)) {
@@ -1934,7 +2245,16 @@ export function createArduinoRunner(options = {}) {
           typeof pin === 'number' && Number.isInteger(pin) && pin >= 0 && pin <= 7
             ? `A${pin}`
             : normalizeArduinoPinId(pin);
-        if (!pinId) return 0;
+        if (!pinId || !/^A[0-7]$/.test(pinId)) {
+          const warnKey = pinId || String(pin);
+          if (!warnedNonAnalogReadPins.has(warnKey)) {
+            warnedNonAnalogReadPins.add(warnKey);
+            warnings.push(
+              `Pin ${warnKey} on Arduino Nano does not support analogRead() (use A0–A7).`
+            );
+          }
+          return 0;
+        }
 
         const state = pinStates[pinId];
         const rawV = readPinVoltage(pinId, state ? { ...state } : undefined);
@@ -2024,7 +2344,8 @@ export function createArduinoRunner(options = {}) {
         },
         read() {
           if (serialRxQueue.length === 0) return -1;
-          return serialRxQueue.shift();
+          const ch = serialRxQueue.shift();
+          return typeof ch === 'string' && ch.length > 0 ? ch.charCodeAt(0) & 0xff : -1;
         },
         readStringUntil(delim = '\n') {
           const delimChar =
@@ -2216,6 +2537,7 @@ export function createArduinoRunner(options = {}) {
     warnings = [];
     warnedNonPwmPins.clear();
     warnedAnalogOnlyPins.clear();
+    warnedNonAnalogReadPins.clear();
     prng = Math.random;
     emitStateChange();
   }
@@ -2233,6 +2555,7 @@ export function createArduinoRunner(options = {}) {
     warnings = [];
     warnedNonPwmPins.clear();
     warnedAnalogOnlyPins.clear();
+    warnedNonAnalogReadPins.clear();
     elapsedMs = 0;
 
     const compiled = compile(sourceCode);

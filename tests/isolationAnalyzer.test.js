@@ -444,3 +444,91 @@ test('Bonus lead-current-limiting check passes when >=10 kOhm series resistors p
   assert.equal(result.level, 'safe');
   assert.equal(findCheck(result, 'lead-current-limiting').status, 'pass');
 });
+
+test('10. ELVIS signal strip (AI0+ / FGEN) wired to isolated Nano A0 fails galvanic-host-isolation as bridged', () => {
+  const { breadboard, placedParts, wires } = buildEmgNanoAd620Base({ elvisMode: true });
+  wires.push({ id: 'w_ai0_to_a0', holeA: 'ELV_1A', holeB: 'j5', colorName: 'Green' });
+
+  const resAi0 = analyzeCircuitIsolation({
+    breadboard,
+    placedParts,
+    wires,
+    catalogMap: CATALOG,
+    simConfig: { usbIsolatorEnabled: true }
+  });
+  const checkAi0 = findCheck(resAi0, 'galvanic-host-isolation');
+  assert.equal(checkAi0.status, 'fail');
+  assert.equal(checkAi0.bridged, true);
+  assert.ok(resAi0.offendingWireIds.includes('w_ai0_to_a0'));
+
+  const wiresFgen = wires.filter((w) => w.id !== 'w_ai0_to_a0');
+  wiresFgen.push({ id: 'w_fgen_to_a0', holeA: 'ELV_33A', holeB: 'j5', colorName: 'Yellow' });
+  const resFgen = analyzeCircuitIsolation({
+    breadboard,
+    placedParts,
+    wires: wiresFgen,
+    catalogMap: CATALOG,
+    simConfig: { usbIsolatorEnabled: true }
+  });
+  const checkFgen = findCheck(resFgen, 'galvanic-host-isolation');
+  assert.equal(checkFgen.status, 'fail');
+  assert.equal(checkFgen.bridged, true);
+  assert.ok(resFgen.offendingWireIds.includes('w_fgen_to_a0'));
+});
+
+test('11. ELVIS-powered AD620 connected to EMG electrodes and USB-isolated Nano fails as bridged with offendingWireIds', () => {
+  const { breadboard, placedParts, wires } = buildEmgNanoAd620Base({ elvisMode: true });
+  // Power AD620 VS+ from ELVIS +15V (ELV_51A) instead of isolated BP29 rail
+  const modifiedWires = wires.filter((w) => w.id !== 'w_vs_pos');
+  modifiedWires.push({ id: 'w_elvis_vs_pos', holeA: 'ELV_51A', holeB: 'a29', colorName: 'Red' });
+
+  const result = analyzeCircuitIsolation({
+    breadboard,
+    placedParts,
+    wires: modifiedWires,
+    catalogMap: CATALOG,
+    simConfig: { usbIsolatorEnabled: true }
+  });
+
+  const galvanicCheck = findCheck(result, 'galvanic-host-isolation');
+  assert.equal(result.level, 'hazard');
+  assert.equal(galvanicCheck.status, 'fail');
+  assert.equal(galvanicCheck.bridged, true);
+  assert.ok(result.offendingWireIds.includes('w_elvis_vs_pos'));
+});
+
+test('12. Reference electrode EMG_BLK shorted to +5V and active FGEN shorted to EMG_RED1 fail patient-rail-fault', () => {
+  // Part A: EMG_BLK -> +5V rail (BP21)
+  {
+    const { breadboard, placedParts, wires } = buildEmgNanoAd620Base();
+    const faultWires = wires.filter((w) => w.id !== 'w_emg_ref');
+    faultWires.push({ id: 'w_ref_5v', holeA: 'EMG_BLK_A', holeB: 'BP21', colorName: 'Red' });
+
+    const result = analyzeCircuitIsolation({
+      breadboard,
+      placedParts,
+      wires: faultWires,
+      catalogMap: CATALOG,
+      simConfig: { usbIsolatorEnabled: true }
+    });
+    assert.equal(findCheck(result, 'patient-rail-fault').status, 'fail');
+    assert.equal(result.level, 'hazard');
+  }
+
+  // Part B: Active FGEN (ELV_33A) -> EMG_RED1_A
+  {
+    const { breadboard, placedParts, wires } = buildEmgNanoAd620Base({ elvisMode: true });
+    wires.push({ id: 'w_fgen_emg', holeA: 'ELV_33A', holeB: 'EMG_RED1_B', colorName: 'Yellow' });
+
+    const resOn = analyzeCircuitIsolation({
+      breadboard,
+      placedParts,
+      wires,
+      catalogMap: CATALOG,
+      simConfig: { usbIsolatorEnabled: true, fgen: { enabled: true } }
+    });
+    assert.equal(findCheck(resOn, 'patient-rail-fault').status, 'fail');
+    assert.match(findCheck(resOn, 'patient-rail-fault').detail, /ELVIS FGEN/);
+  }
+});
+

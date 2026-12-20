@@ -345,3 +345,43 @@ test('End-to-end: Lab 4 (lab4-isolated-emg-fir.json) passes 100% of checks again
   assert.equal(evaluation.passedChecks, evaluation.totalChecks);
 });
 
+test('bode-cutoff matches cutoffs array (and cutoffHz) and scope-signal reads metrics.vRms', () => {
+  // Real solveBodeSweep shape: cutoffs array + top-level cutoffHz
+  const bpCutoff = evaluateLabCheck(
+    { id: 'bp1', type: 'bode-cutoff', minHz: 90, maxHz: 160, label: 'Upper cutoff ~120 Hz' },
+    {
+      simConfig: { powered: true },
+      bodeResult: {
+        valid: true,
+        cutoffHz: 15.9,
+        cutoffs: [
+          { freqHz: 15.9, direction: 'rising' },
+          { freqHz: 120.5, direction: 'falling' }
+        ]
+      }
+    }
+  );
+  assert.equal(bpCutoff.passed, true);
+
+  // Fallback to cutoffHz alone when cutoffs is absent
+  const fallbackCutoff = evaluateLabCheck(
+    { id: 'lp1', type: 'bode-cutoff', minHz: 1400, maxHz: 1800, label: 'LP cutoff ~1.59 kHz' },
+    { simConfig: { powered: true }, bodeResult: { valid: true, cutoffHz: 1591.5 } }
+  );
+  assert.equal(fallbackCutoff.passed, true);
+
+  // Real computeWaveformMetrics shape uses vRms (no rms alias)
+  const scopeVrmsPass = evaluateLabCheck(
+    { id: 'sc_vrms', type: 'scope-signal', channel: 'ch0', minVpp: 0.2, minRms: 0.07, label: 'vRms check' },
+    { simConfig: { powered: true }, scopeMetrics: { ch0: { vpp: 0.28, vRms: 0.099, freqHz: 1.2 } } }
+  );
+  assert.equal(scopeVrmsPass.passed, true);
+
+  const scopeVrmsFail = evaluateLabCheck(
+    { id: 'sc_vrms2', type: 'scope-signal', channel: 'ch0', minRms: 0.15, label: 'vRms too low' },
+    { simConfig: { powered: true }, scopeMetrics: { ch0: { vpp: 0.28, vRms: 0.099, freqHz: 1.2 } } }
+  );
+  assert.equal(scopeVrmsFail.passed, false);
+});
+
+

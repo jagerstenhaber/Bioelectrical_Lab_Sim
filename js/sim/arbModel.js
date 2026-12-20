@@ -1,5 +1,5 @@
 import { clamp } from './linearAlgebra.js';
-import { PPG_PULSE_DC_MEAN, evaluatePpgPulse } from './ppgModel.js';
+import { evaluatePpgPulse } from './ppgModel.js';
 
 /**
  * Pure, zero-DOM NI ELVISmx Arbitrary Waveform Generator (ARB) waveform model.
@@ -119,11 +119,26 @@ const BUILT_IN_DEFS = [
     points: 833,
     generator: () => {
       const points = 833;
+      const raw = new Float64Array(points);
       const out = new Float64Array(points);
       const periodSec = 60 / 72; // 0.8333 s @ 72 BPM
+      let sum = 0;
       for (let i = 0; i < points; i++) {
         const tSec = (i / points) * periodSec;
-        out[i] = clamp(evaluatePpgPulse(tSec, 72) - PPG_PULSE_DC_MEAN, -0.5, 0.5);
+        const v = evaluatePpgPulse(tSec, 72);
+        raw[i] = v;
+        sum += v;
+      }
+      const mean = sum / points;
+      let maxAbs = 0;
+      for (let i = 0; i < points; i++) {
+        const centered = raw[i] - mean;
+        const absVal = Math.abs(centered);
+        if (absVal > maxAbs) maxAbs = absVal;
+      }
+      const scale = maxAbs > 1e-12 ? 0.5 / maxAbs : 1;
+      for (let i = 0; i < points; i++) {
+        out[i] = (raw[i] - mean) * scale;
       }
       return out;
     }
