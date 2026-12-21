@@ -27,6 +27,9 @@ import { HARDWARE_MODULES } from '../js/sim/hardwareRegistry.js';
 import { LAB_PRESETS, buildPresetCircuit } from '../js/presets.js';
 import { BreadboardModel } from '../js/breadboard.js';
 import { analyzeCircuit } from '../js/connectivity.js';
+import { solveDcCircuit } from '../js/sim/dcSolver.js';
+import { createDefaultSimConfig } from '../js/sim/circuitElements.js';
+import { createDefaultFgenConfig } from '../js/sim/linearAlgebra.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '..');
@@ -135,8 +138,10 @@ for (const partId of partsManifest.parts) {
     if (fb.placement !== meta.placement) {
       fail(`Part "${partId}" placement mismatch between disk (${meta.placement}) and offline fallback (${fb.placement})`);
     }
-    if ((fb.pins || []).length !== (meta.pins || []).length) {
-      fail(`Part "${partId}" pin count mismatch between disk and offline fallback`);
+    if (JSON.stringify(fb.pins || []) !== JSON.stringify(meta.pins || [])) {
+      fail(
+        `Part "${partId}" pin metadata mismatch (id/label/dx/dy/role) between disk and offline fallback in js/partsLoader.js`
+      );
     }
   }
 }
@@ -146,7 +151,7 @@ for (const fb of fallbackParts) {
     fail(`Fallback part "${fb.id}" in js/partsLoader.js is missing from parts/manifest.json`);
   }
 }
-pass(`Parts catalog parity verified (${diskCatalogMap.size} parts on disk & offline fallback)`);
+pass(`Parts catalog & full pin parity verified (${diskCatalogMap.size} parts on disk & offline fallback)`);
 
 // ---------------------------------------------------------------------------
 // 4. Guided Labs Manifest, Schema, Filter IDs & Offline Fallback Parity
@@ -204,11 +209,18 @@ for (const entry of labsManifest.labs) {
       fail(`Guided lab "${entry.id}" references unknown allowedInstruments ID "${iid}"`);
     }
   }
+  const defInst = parsed.lab.initialBoard?.defaultInstrument;
+  const allowedInsts = parsed.lab.filters?.allowedInstruments;
+  if (defInst && Array.isArray(allowedInsts) && !allowedInsts.includes(defInst)) {
+    fail(
+      `Guided lab "${entry.id}" sets defaultInstrument "${defInst}" which is missing from filters.allowedInstruments`
+    );
+  }
 }
-pass(`Guided labs parity & schema verified (${labsManifest.labs.length} labs on disk & offline fallback)`);
+pass(`Guided labs parity, schema & defaultInstrument verified (${labsManifest.labs.length} labs on disk & offline fallback)`);
 
 // ---------------------------------------------------------------------------
-// 5. Classroom Demo Presets Integrity
+// 5. Classroom Demo Presets Integrity, DC Convergence & Wiring Sanity
 // ---------------------------------------------------------------------------
 for (const presetMeta of LAB_PRESETS) {
   const preset = buildPresetCircuit(presetMeta.id);
@@ -219,8 +231,49 @@ for (const presetMeta of LAB_PRESETS) {
       `Preset "${presetMeta.id}" produced connectivity warnings: ${conn.warnings.map((w) => w.message).join('; ')}`
     );
   }
+
+  const dc = solveDcCircuit({
+    breadboard: bb,
+    connectivity: conn,
+    placedParts: preset.placedParts,
+    wires: preset.wires,
+    catalogMap: diskCatalogMap,
+    simConfig: preset.simConfig || { powered: true }
+  });
+  if (!dc.converged) {
+    fail(`Preset "${presetMeta.id}" failed DC operating-point convergence`);
+  }
+  for (const diag of dc.diagnostics || []) {
+    if (diag.severity === 'error') {
+      fail(`Preset "${presetMeta.id}" produced DC error diagnostic: ${diag.message || diag.code}`);
+    }
+  }
+  for (const [netId, v] of (dc.nodeVoltages || new Map()).entries()) {
+    if (v !== null && !Number.isFinite(v)) {
+      fail(`Preset "${presetMeta.id}" produced non-finite DC voltage (${v}) on net "${netId}"`);
+    }
+  }
+
+  if (bb.elvisMode) {
+    const stripToNet = new Map();
+    for (const [netId, net] of conn.nets.entries()) {
+      for (const s of net.strips) stripToNet.set(s, netId);
+    }
+    const elvis5vNet = stripToNet.get('ELVIS_ROW_54');
+    if (elvis5vNet) {
+      for (const inst of preset.placedParts) {
+        if (inst.partId !== 'arduino-nano') continue;
+        const vinHole = conn.getPinHole(inst.id, 'VIN');
+        if (vinHole && stripToNet.get(vinHole.stripId) === elvis5vNet) {
+          fail(
+            `Preset "${presetMeta.id}" wires ELVIS +5V (ELVIS_ROW_54) directly to Arduino Nano VIN (use USB power + common GND)`
+          );
+        }
+      }
+    }
+  }
 }
-pass(`All ${LAB_PRESETS.length} LAB_PRESETS build cleanly with 0 connectivity warnings`);
+pass(`All ${LAB_PRESETS.length} LAB_PRESETS pass connectivity, DC convergence, finite voltages & ELVIS/VIN guard`);
 
 // ---------------------------------------------------------------------------
 // 6. Critical [hidden] CSS Rules Guard
@@ -254,6 +307,51 @@ for (const sel of requiredElvisHidden) {
   }
 }
 pass('Critical [hidden] CSS display guards verified in styles.css and elvismx.css');
+
+// ---------------------------------------------------------------------------
+// 7. UI <-> Model Control Range Parity
+// ---------------------------------------------------------------------------
+const fgenPanelSrc = fs.readFileSync(path.join(ROOT, 'js', 'ui', 'fgenPanel.js'), 'utf8');
+let fgenChecks = 0;
+for (const attr of ['data-fgen-duty-range', 'data-fgen-duty-input']) {
+  const tagMatch = new RegExp(`<input[^>]*${attr}[^>]*>`).exec(fgenPanelSrc);
+  if (!tagMatch) {
+    fail(`Could not find <input ... ${attr}> in js/ui/fgenPanel.js`);
+    continue;
+  }
+  const minVal = Number(/min="([^"]+)"/.exec(tagMatch[0])?.[1]);
+  const maxVal = Number(/max="([^"]+)"/.exec(tagMatch[0])?.[1]);
+  if (!Number.isFinite(minVal) || !Number.isFinite(maxVal)) {
+    fail(`Missing numeric min/max on ${attr} in js/ui/fgenPanel.js`);
+    continue;
+  }
+  const gotMin = createDefaultFgenConfig({ dutyCycle: minVal }).dutyCycle;
+  const gotMax = createDefaultFgenConfig({ dutyCycle: maxVal }).dutyCycle;
+  if (gotMin !== minVal || gotMax !== maxVal) {
+    fail(
+      `FGEN dutyCycle UI range [${minVal}, ${maxVal}] in ${attr} disagrees with model clamp [${gotMin}, ${gotMax}]`
+    );
+  }
+  fgenChecks += 1;
+}
+
+let hwRangeCount = 0;
+for (const mod of HARDWARE_MODULES) {
+  for (const ctrl of mod.controls || []) {
+    if (ctrl.type !== 'range') continue;
+    hwRangeCount += 1;
+    for (const target of [ctrl.min, ctrl.max]) {
+      const cfg = createDefaultSimConfig(ctrl.patch(target));
+      const roundTrip = ctrl.get(cfg);
+      if (roundTrip !== target) {
+        fail(
+          `HARDWARE_MODULES control "${mod.id}.${ctrl.id}" range bound ${target} round-tripped to ${roundTrip}`
+        );
+      }
+    }
+  }
+}
+pass(`UI↔model control range parity verified (${fgenChecks} FGEN duty inputs, ${hwRangeCount} sensor range controls)`);
 
 // ---------------------------------------------------------------------------
 // Summary Output

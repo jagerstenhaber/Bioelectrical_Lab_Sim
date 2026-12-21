@@ -4,6 +4,8 @@
   "type": "module",
   "scripts": {
     "test": "node --test",
-    "audit": "node scripts/audit-repo.mjs"
+    "audit": "node scripts/audit-repo.mjs",
+    "audit:ui": "node scripts/audit-ui.mjs",
+    "audit:release": "node scripts/release-audit.mjs"
   }
 }

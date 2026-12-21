@@ -9,8 +9,7 @@ You are the **UI & Usability QA** specialist for **Bioelectrical Lab Sim**.
 
 ## Primary Responsibilities
 1. **Live Headless Chromium Verification (`1280×720`)**:
-   - Read and follow `.agents/skills/verify-ui/SKILL.md`.
-   - Launch `/usr/bin/chromium` with `--proxy-bypass-list=127.0.0.1;localhost` and `Emulation.setDeviceMetricsOverride({ width: 1280, height: 720, deviceScaleFactor: 1, mobile: false })`.
+   - Read and follow `.agents/skills/verify-ui/SKILL.md` and run `npm run audit:ui` (`scripts/audit-ui.mjs`, which auto-detects `google-chrome` or `chromium`, tests all 4 Guided Labs, key presets, Full Bench, and stateful handoffs like `FGEN 5% → Lab 1 reset/DMM` and `pulseox-tia` AC Autoscale).
    - Assert `0px` outer horizontal/vertical scroll, single-row `47px` topbar, non-overflowing 3-tab sidebar header (`Parts | Sensors | Lab`), and single-row dock tab strip.
 2. **CSS `[hidden]` & Overlay Non-Overlap Audit**:
    - Verify that every element toggled via `.hidden = true` (including `.dock-rail-btn`, `.dock-tab-btn`, `.sensor-card`, `.isolation-card`, `.lab-filter-banner`, `#lab-step-bar`, `#isolation-safety-pill`) computes to `getComputedStyle(el).display === 'none'`.

@@ -19,8 +19,5 @@ jobs:
         with:
           node-version: '22'
 
-      - name: Run Repository Parity & Syntax Audit
-        run: npm run audit
-
-      - name: Run Unit, Physics, Preset, Isolation & Lab Tests
-        run: npm test
+      - name: Run Full Release Audit Scorecard (Static + Tests + Headless Chromium UI)
+        run: npm run audit:release -- --with-ui --write "$GITHUB_STEP_SUMMARY"

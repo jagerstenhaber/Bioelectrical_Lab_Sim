@@ -82,9 +82,14 @@ Bioelectrical_Lab_Sim/
 │   ├── manifest.json          # Registry of downloadable demo labs (4 guided labs)
 │   ├── README.md              # Professor authoring guide for custom .json lab files
 │   └── <lab-id>.json          # Standalone guided lab definitions
+├── docs/
+│   ├── SIMULATION_FIDELITY.md # Modeled vs simplified vs out-of-scope reference table
+│   └── AUDIT_FRAMEWORK.md     # Release audit scorecard guide & adversarial review checklist
 ├── scripts/
-│   └── audit-repo.mjs         # Automated parity & integrity auditor (parts, labs, presets, syntax)
-├── tests/                     # Zero-dependency Node test suite (160+ tests via `npm test`)
+│   ├── audit-repo.mjs         # Automated parity, pin, convergence, range & syntax auditor
+│   ├── audit-ui.mjs           # Headless Chromium (1280×720) layout & stateful flow auditor
+│   └── release-audit.mjs      # Unified release scorecard runner (`npm run audit:release`)
+├── tests/                     # Zero-dependency Node test suite (180+ tests via `npm test`)
 └── .agents/                   # Repository-tracked specialized AI agents & reusable maintenance skills
 ```
 
@@ -105,16 +110,22 @@ python3 -m http.server 8000
 
 ---
 
-## Verification, Auditing & Maintenance
+## Simulation Fidelity, Auditing & Maintenance
 
-Run the full unit, physics, preset, isolation, and lab-schema test suite:
+Before designing new labs or reviewing a release, start with:
+- [**docs/SIMULATION_FIDELITY.md**](./docs/SIMULATION_FIDELITY.md) — Concise reference of what is **Modeled**, **Simplified**, and **Not Modeled**.
+- [**docs/AUDIT_FRAMEWORK.md**](./docs/AUDIT_FRAMEWORK.md) — How to run and read the release scorecard and adversarial checklist.
+
+Run the unified release audit scorecard (static parity, categorized unit/integration/adversarial tests, and live `1280×720` headless Chromium checks):
 ```bash
-npm test
+npm run audit:release -- --with-ui
 ```
 
-Run the repository parity and syntax auditor (verifies `parts/manifest.json` ↔ `js/partsLoader.js`, `labs/manifest.json` ↔ `js/labLoader.js`, preset hole validity, and ES module syntax across all files):
+Run individual gates directly when iterating:
 ```bash
-npm run audit
+npm run audit      # Syntax, zero-DOM, full pin/lab parity, preset DC convergence, UI↔model bounds
+npm test           # All unit, physics, lab E2E integration, and adversarial tests
+npm run audit:ui   # Live headless Chromium (1280×720) layout & stateful flow audit
 ```
 
 See [**MAINTENANCE.md**](./MAINTENANCE.md) for step-by-step extension cookbooks (adding parts, authoring labs, adding sensors/IEC 60601 rules, or extending Arduino libraries) and [**AGENTS.md**](./AGENTS.md) for the repository's specialized AI agents and skills.
