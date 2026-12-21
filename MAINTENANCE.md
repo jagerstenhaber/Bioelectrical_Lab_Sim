@@ -1,6 +1,6 @@
 # Maintenance & Long-Term Evolution Guide
 
-This document is the primary technical reference for maintaining, extending, and debugging **Bioelectrical Lab Sim** over future semesters.
+This document is the primary technical reference for maintaining, extending, and debugging **Bioelectrical Lab Sim** over future semesters. See [`docs/SIMULATION_FIDELITY.md`](./docs/SIMULATION_FIDELITY.md) for what is modeled vs. out of scope and [`docs/AUDIT_FRAMEWORK.md`](./docs/AUDIT_FRAMEWORK.md) for the release scorecard (`npm run audit:release -- --with-ui`).
 
 ---
 

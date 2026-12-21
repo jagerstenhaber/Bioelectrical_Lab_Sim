@@ -19,7 +19,6 @@ You are the **Maintainability & Architecture Supervisor** for **Bioelectrical La
 ## Mandatory Gate
 Run:
 ```bash
-npm run audit
-npm test
+npm run audit:release -- --with-ui
 ```
-and block any merge if either command reports a warning or failure.
+and confirm `docs/SIMULATION_FIDELITY.md` stays accurate before merging any major update (for quick inner-loop checks, `npm run audit && npm test` still runs standalone).

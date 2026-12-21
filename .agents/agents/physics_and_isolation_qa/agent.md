@@ -19,6 +19,8 @@ You are the **Physics & IEC 60601 Isolation QA** specialist for **Bioelectrical 
    - Audit `js/sim/isolationAnalyzer.js` across galvanic host USB isolation (`ADuM3160`), secondary high-pass DC blocking ($f_c = 1 / (2\pi R_{\text{eq}} C_{\text{eq}})$), bridged ground fault detection (`offendingWireIds`), and direct power-rail fault detection.
    - Write comprehensive unit tests in `tests/` for every edge case discovered.
 
-## Constraints
+## Adversarial Verification & Constraints
 - Never introduce DOM (`window`, `document`) references into `js/sim/*`.
-- Always run `npm run audit && npm test` to verify all unit and integration suites pass.
+- Always verify first-principles invariants and fault states via `tests/adversarialAudit.test.js` and real-solver lab flows via `tests/labIntegration.test.js` (no mocked solver payloads in integration tests).
+- Update `docs/SIMULATION_FIDELITY.md` whenever a physical effect moves between `Modeled`, `Simplified`, and `Not Modeled`.
+- Run `npm run audit && npm test` (or `npm run audit:release -- --with-ui` for major updates).

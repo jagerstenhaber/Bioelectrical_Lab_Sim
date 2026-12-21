@@ -32,15 +32,15 @@ Agents (and developers) should consult these skills before performing common rep
 
 For any change to this repository:
 
-1. **Read [`MAINTENANCE.md`](./MAINTENANCE.md)** and the matching skill in `.agents/skills/<skill>/SKILL.md`.
+1. **Read [`MAINTENANCE.md`](./MAINTENANCE.md)**, [`docs/SIMULATION_FIDELITY.md`](./docs/SIMULATION_FIDELITY.md), [`docs/AUDIT_FRAMEWORK.md`](./docs/AUDIT_FRAMEWORK.md), and the matching skill in `.agents/skills/<skill>/SKILL.md`.
 2. **Work on a Feature Branch**:
    - Never push directly to `main`. Create a descriptive branch (`git checkout -b feat/<topic> origin/main`) and open a Pull Request.
-3. **Run the Automated Gates Before Opening a PR**:
+3. **Run the Automated Release Audit Before Opening a PR**:
    ```bash
-   npm run audit
-   npm test
+   npm run audit:release -- --with-ui
    ```
-   - `npm run audit` executes [`scripts/audit-repo.mjs`](./scripts/audit-repo.mjs), which checks ES module syntax across every `.js` file, verifies `parts/manifest.json` ↔ `js/partsLoader.js` parity, verifies `labs/manifest.json` ↔ `js/labLoader.js` parity, validates every `labs/*.json` file and kit filter ID, and verifies all 14 `LAB_PRESETS`.
-   - `npm test` runs all 160+ Node unit and integration tests across DC, Transient, AC Bode, EMG, PPG/Pulse-Ox, ARB EKG, Arduino Runtime, IEC 60601 Isolation, and Guided Lab evaluation.
-4. **Run Headless Chromium UI Verification (For UI / CSS / Layout / Lab Changes)**:
-   - Follow [`.agents/skills/verify-ui/SKILL.md`](./.agents/skills/verify-ui/SKILL.md) at `1280×720` and inspect captured screenshots to confirm `0` console errors and `0px` outer scroll.
+   - Runs [`scripts/audit-repo.mjs`](./scripts/audit-repo.mjs) (ES syntax, zero-DOM, full part/pin & lab parity, preset DC convergence & ELVIS/VIN guard, UI↔model control range parity, `[hidden]` CSS guards), every categorized `tests/*.test.js` suite (including `labIntegration.test.js` and `adversarialAudit.test.js`), and [`scripts/audit-ui.mjs`](./scripts/audit-ui.mjs) at `1280×720`.
+   - For fast inner-loop checks, run `npm run audit`, `npm test`, or `npm run audit:ui` individually.
+4. **Update Fidelity Docs & Inspect Screenshots (When Scope or UI Changes)**:
+   - Update [`docs/SIMULATION_FIDELITY.md`](./docs/SIMULATION_FIDELITY.md) whenever a modeled/simplified/unmodeled capability changes.
+   - For UI/CSS/lab changes, pass `--screenshots <tmp-dir>` to `npm run audit:ui` and visually inspect captured PNGs.

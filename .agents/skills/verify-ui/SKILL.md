@@ -7,9 +7,10 @@ description: Repeatable headless Chromium (1280x720) verification pattern for te
 
 Use this skill after any HTML, CSS, workspace layout, sidebar, instrument panel, or guided lab UI change to verify visual and functional quality at `1280×720`.
 
-## 1. Environment & Launch Rules
+## 1. Automated Command & Environment
 
-- **Chromium Binary**: `/usr/bin/chromium`
+- **Preferred Command**: Run `npm run audit:ui` (or `npm run audit:ui -- --screenshots <tmp-dir>`), implemented in `scripts/audit-ui.mjs`.
+- **Browser Binary**: Auto-detected from `CHROME_PATH`, `/usr/bin/google-chrome`, `/usr/bin/chromium`, or `/usr/bin/chromium-browser`.
 - **Mandatory Flags in This Environment**:
   - `--headless=new --disable-gpu --no-sandbox --disable-dev-shm-usage`
   - `--proxy-bypass-list=127.0.0.1;localhost` *(critical so Chromium connects directly to your local `127.0.0.1` HTTP server and CDP port)*
