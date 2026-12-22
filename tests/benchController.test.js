@@ -451,3 +451,93 @@ test('BenchController resetForCleanBoard, PWM live stepping, DMM VAC tick, and u
   bench.destroy();
 });
 
+test('BenchController supports AI 2-AI 7 for FGEN-stopped hint, persistence round-trip, and lab evaluation scopeMetrics', () => {
+  const breadboard = new BreadboardModel({ elvisMode: true });
+  const catalogMap = new Map([
+    ['resistor-1k-1pct', { id: 'resistor-1k-1pct', name: '1k Resistor', placement: 'two-lead', value: 1000, unit: 'Ω', pins: [] }],
+    ['cap-100nf', { id: 'cap-100nf', name: '100 nF Cap', placement: 'two-lead', value: 100e-9, unit: 'F', pins: [] }]
+  ]);
+  const placedParts = [
+    { id: 'r1', partId: 'resistor-1k-1pct', pinHoles: { P1: 'a10', P2: 'a14' } },
+    { id: 'c1', partId: 'cap-100nf', pinHoles: { P1: 'b14', P2: 'b18' } }
+  ];
+  const wires = [
+    { id: 'w_fgen', holeA: 'ELV_33A', holeB: 'e10', colorName: 'Yellow' },
+    { id: 'w_gnd', holeA: 'e18', holeB: 'ELV_49A', colorName: 'Black' },
+    // Wire FGEN node to AI 2..AI 7 positive inputs (and AI 3-, AI 7- to AIGND)
+    { id: 'w_ai2p', holeA: 'ELV_5B', holeB: 'c10', colorName: 'Green' },
+    { id: 'w_ai3p', holeA: 'ELV_7C', holeB: 'd10', colorName: 'Green' },
+    { id: 'w_ai3n', holeA: 'ELV_8C', holeB: 'ELV_18A', colorName: 'Black' },
+    { id: 'w_ai4p', holeA: 'ELV_9D', holeB: 'ELV_33B', colorName: 'Yellow' },
+    { id: 'w_ai5p', holeA: 'ELV_11B', holeB: 'ELV_33C', colorName: 'Orange' },
+    { id: 'w_ai6p', holeA: 'ELV_13B', holeB: 'ELV_5C', colorName: 'Blue' },
+    { id: 'w_ai7p', holeA: 'ELV_15B', holeB: 'c14', colorName: 'Purple' },
+    { id: 'w_ai7n', holeA: 'ELV_16B', holeB: 'ELV_18B', colorName: 'Black' }
+  ];
+  const connectivity = analyzeCircuit(breadboard, placedParts, wires, catalogMap);
+
+  const bench = createBenchController({
+    getBoardContext: () => ({
+      breadboard,
+      connectivity,
+      placedParts,
+      wires,
+      catalogMap,
+      runtimeOverlayLayer: null
+    })
+  });
+
+  // 1. hasFgenNotRunningHint() triggers for AI2-AI6 wired to FGEN when stopped, not for AI7 (post-resistor) or when FGEN enabled
+  bench.simConfig.powered = true;
+  bench.simConfig.fgen.enabled = false;
+  for (const src of ['AI2', 'AI3', 'AI4', 'AI5', 'AI6']) {
+    bench.scopeState.ch0 = { ...bench.scopeState.ch0, enabled: true, source: src };
+    bench.scopeState.ch1 = { ...bench.scopeState.ch1, enabled: false, source: 'AI1' };
+    assert.equal(bench.hasFgenNotRunningHint(), true, `Expected FGEN-stopped hint for ${src} wired to FGEN`);
+  }
+  bench.scopeState.ch0 = { ...bench.scopeState.ch0, enabled: true, source: 'AI7' };
+  assert.equal(bench.hasFgenNotRunningHint(), false, 'Expected no FGEN hint for AI7 on post-resistor node');
+
+  bench.scopeState.ch0 = { ...bench.scopeState.ch0, enabled: true, source: 'AI4' };
+  bench.simConfig.fgen.enabled = true;
+  bench.simConfig.fgen.frequencyHz = 1592;
+  bench.simConfig.fgen.amplitudeVpp = 2.0;
+  bench.simConfig.fgen.dcOffsetV = 0.0;
+  assert.equal(bench.hasFgenNotRunningHint(), false, 'Expected no FGEN hint while FGEN is running');
+
+  // 2. Persistence round-trip preserves AI4 on ch0 and AI7 on ch1
+  bench.applySimState({
+    simConfig: {
+      powered: true,
+      fgen: { enabled: true, waveform: 'sine', frequencyHz: 1592, amplitudeVpp: 2.0, dcOffsetV: 0.0 }
+    },
+    scopeState: {
+      timePerDiv: 0.0002,
+      ch0: { enabled: true, source: 'AI4', coupling: 'DC', voltsPerDiv: 0.5, vPos: 0 },
+      ch1: { enabled: true, source: 'AI7', coupling: 'DC', voltsPerDiv: 0.5, vPos: 0 }
+    }
+  });
+  const snap = bench.getSimStateSnapshot();
+  assert.equal(snap.scopeState.ch0.source, 'AI4');
+  assert.equal(snap.scopeState.ch1.source, 'AI7');
+
+  // 3. getLabEvaluationContext() populates valid scopeMetrics for AI3 (ch0) and AI7 (ch1)
+  bench.scopeState.ch0.source = 'AI3';
+  bench.scopeState.ch1.source = 'AI7';
+  bench.runTransientForInstruments({ forceScopeCapture: true });
+  const evalCtx = bench.getLabEvaluationContext();
+  assert.ok(evalCtx.scopeMetrics.ch0 && Number.isFinite(evalCtx.scopeMetrics.ch0.vpp), 'Expected valid ch0 metrics for AI3');
+  assert.ok(evalCtx.scopeMetrics.ch1 && Number.isFinite(evalCtx.scopeMetrics.ch1.vpp), 'Expected valid ch1 metrics for AI7');
+  assert.ok(
+    Math.abs(evalCtx.scopeMetrics.ch0.vpp - 2.0) < 0.25,
+    `Expected AI3 input Vpp ≈ 2.0 V, got ${evalCtx.scopeMetrics.ch0.vpp}`
+  );
+  assert.ok(
+    Math.abs(evalCtx.scopeMetrics.ch1.vpp - 1.414) < 0.25,
+    `Expected AI7 -3 dB output Vpp ≈ 1.414 V, got ${evalCtx.scopeMetrics.ch1.vpp}`
+  );
+
+  bench.destroy();
+});
+
+
