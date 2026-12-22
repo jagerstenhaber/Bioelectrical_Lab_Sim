@@ -557,6 +557,65 @@ async function main() {
         }
         await cdp.screenshot(screenshotDir, 'arb_ekg_fir.png');
       }
+
+      if (presetId === 'rc-lowpass') {
+        await cdp.eval(`(() => {
+          const bodeTab = Array.from(document.querySelectorAll('[data-dock-tabs] button, [data-dock-rail-list] button'))
+            .find(b => /Bode/i.test(b.textContent || b.title));
+          if (bodeTab) bodeTab.click();
+        })()`);
+        await sleep(300);
+
+        const expectedBodeIn = [
+          'AI0', 'AI1', 'AI2', 'AI3', 'AI4', 'AI5', 'AI6', 'AI7',
+          'FGEN', 'PROBE'
+        ];
+        const expectedBodeOut = [
+          'AI0', 'AI1', 'AI2', 'AI3', 'AI4', 'AI5', 'AI6', 'AI7',
+          'PROBE'
+        ];
+        const bodeAiRes = await cdp.eval(`(() => {
+          const inSel = document.querySelector('[data-bode-in-source]');
+          const outSel = document.querySelector('[data-bode-out-source]');
+          const inVals = inSel ? Array.from(inSel.options).map(o => o.value) : [];
+          const outVals = outSel ? Array.from(outSel.options).map(o => o.value) : [];
+          if (outSel) {
+            outSel.value = 'AI4';
+            outSel.dispatchEvent(new Event('change', { bubbles: true }));
+          }
+          return { inVals, outVals, selectedOut: outSel?.value || '' };
+        })()`);
+        await sleep(250);
+        const overlayMsg = await cdp.eval(`document.querySelector('[data-bode-overlay-msg]')?.textContent?.trim() || ''`);
+        await recordView('preset-rc-lowpass-bode-ai4');
+
+        await cdp.eval(`(() => {
+          const outSel = document.querySelector('[data-bode-out-source]');
+          if (outSel) {
+            outSel.value = 'AI1';
+            outSel.dispatchEvent(new Event('change', { bubbles: true }));
+          }
+        })()`);
+        await sleep(200);
+        await cdp.screenshot(screenshotDir, 'rc_lowpass_bode.png');
+
+        flowsChecked += 1;
+        const bodeValsOk =
+          JSON.stringify(bodeAiRes.inVals) === JSON.stringify(expectedBodeIn) &&
+          JSON.stringify(bodeAiRes.outVals) === JSON.stringify(expectedBodeOut) &&
+          bodeAiRes.selectedOut === 'AI4';
+        const overlayOk = overlayMsg.includes('AI 4+');
+        if (bodeValsOk && overlayOk) {
+          flowsPassed += 1;
+          console.log(`[flow:bode-ai2-ai7] PASS (overlay="${overlayMsg}")`);
+        } else {
+          failures.push({
+            label: 'flow:bode-ai2-ai7',
+            problems: [JSON.stringify({ bodeAiRes, overlayMsg })]
+          });
+          console.log(`[flow:bode-ai2-ai7] FAIL — ${JSON.stringify({ bodeAiRes, overlayMsg })}`);
+        }
+      }
     }
 
     // 5. Full Bench view

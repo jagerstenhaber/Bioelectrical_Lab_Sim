@@ -515,11 +515,17 @@ test('BenchController supports AI 2-AI 7 for FGEN-stopped hint, persistence roun
       timePerDiv: 0.0002,
       ch0: { enabled: true, source: 'AI4', coupling: 'DC', voltsPerDiv: 0.5, vPos: 0 },
       ch1: { enabled: true, source: 'AI7', coupling: 'DC', voltsPerDiv: 0.5, vPos: 0 }
+    },
+    bodeState: {
+      inputSource: 'AI2',
+      outputSource: 'AI7'
     }
   });
   const snap = bench.getSimStateSnapshot();
   assert.equal(snap.scopeState.ch0.source, 'AI4');
   assert.equal(snap.scopeState.ch1.source, 'AI7');
+  assert.equal(snap.bodeState.inputSource, 'AI2');
+  assert.equal(snap.bodeState.outputSource, 'AI7');
 
   // 3. getLabEvaluationContext() populates valid scopeMetrics for AI3 (ch0) and AI7 (ch1)
   bench.scopeState.ch0.source = 'AI3';
