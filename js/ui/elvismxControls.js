@@ -236,7 +236,7 @@ export function createRunStopFooter({ onRun, onStop } = {}) {
   runBtn.innerHTML = `
     <span class="elvis-ctrl-icon" aria-hidden="true">
       <svg viewBox="0 0 16 16" fill="none">
-        <polygon points="3,2 14,8 3,14" fill="#22c55e" stroke="#86efac" stroke-width="1"/>
+        <polygon points="3,2 14,8 3,14" fill="#1FCEB6" stroke="#DEEFEC" stroke-width="1"/>
       </svg>
     </span>
     <span>Run</span>
@@ -373,14 +373,14 @@ export function createDialSpinbox({
   trackArc.setAttribute('class', 'elvis-dial-track');
   trackArc.setAttribute('d', describeArc(32, 32, 24, 135, 405));
   trackArc.setAttribute('fill', 'none');
-  trackArc.setAttribute('stroke', '#1e293b');
+  trackArc.setAttribute('stroke', '#272428');
   trackArc.setAttribute('stroke-width', '4');
   trackArc.setAttribute('stroke-linecap', 'round');
 
   const valueArc = document.createElementNS(SVG_NS, 'path');
   valueArc.setAttribute('class', 'elvis-dial-arc');
   valueArc.setAttribute('fill', 'none');
-  valueArc.setAttribute('stroke', '#22f3ff');
+  valueArc.setAttribute('stroke', '#12D0FF');
   valueArc.setAttribute('stroke-width', '4');
   valueArc.setAttribute('stroke-linecap', 'round');
 
@@ -388,21 +388,21 @@ export function createDialSpinbox({
   outerDisc.setAttribute('cx', '32');
   outerDisc.setAttribute('cy', '32');
   outerDisc.setAttribute('r', '18');
-  outerDisc.setAttribute('fill', '#1e293b');
-  outerDisc.setAttribute('stroke', '#475569');
+  outerDisc.setAttribute('fill', '#221F23');
+  outerDisc.setAttribute('stroke', '#464044');
   outerDisc.setAttribute('stroke-width', '1.5');
 
   const innerDisc = document.createElementNS(SVG_NS, 'circle');
   innerDisc.setAttribute('cx', '32');
   innerDisc.setAttribute('cy', '32');
   innerDisc.setAttribute('r', '14.5');
-  innerDisc.setAttribute('fill', '#0f172a');
-  innerDisc.setAttribute('stroke', '#334155');
+  innerDisc.setAttribute('fill', '#0E0D0F');
+  innerDisc.setAttribute('stroke', '#312C30');
   innerDisc.setAttribute('stroke-width', '1');
 
   const pointerLine = document.createElementNS(SVG_NS, 'line');
   pointerLine.setAttribute('class', 'elvis-dial-pointer');
-  pointerLine.setAttribute('stroke', '#22f3ff');
+  pointerLine.setAttribute('stroke', '#12D0FF');
   pointerLine.setAttribute('stroke-width', '2.5');
   pointerLine.setAttribute('stroke-linecap', 'round');
 

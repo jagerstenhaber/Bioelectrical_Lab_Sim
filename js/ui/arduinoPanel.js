@@ -23,7 +23,7 @@ const ARDUINO_TAB_ICON_SVG = `
   </svg>
 `;
 
-const PLOTTER_COLORS = ['#22f3ff', '#22ff66', '#facc15', '#f472b6'];
+const PLOTTER_COLORS = ['#12D0FF', '#1FCEB6', '#F3AA00', '#FE649F'];
 
 const MONITORED_PIN_IDS = [
   'D2', 'D3', 'D4', 'D5', 'D6', 'D7', 'D8', 'D9', 'D10', 'D11', 'D12', 'D13',
@@ -505,7 +505,7 @@ export function createArduinoInstrument({ callbacks = {} } = {}) {
     ctx.scale(dpr, dpr);
 
     // Pitch-black CRT background
-    ctx.fillStyle = '#04070b';
+    ctx.fillStyle = '#050506';
     ctx.fillRect(0, 0, cssW, cssH);
 
     const padLeft = 40;
@@ -515,8 +515,8 @@ export function createArduinoInstrument({ callbacks = {} } = {}) {
     const plotW = Math.max(40, cssW - padLeft - padRight);
     const plotH = Math.max(40, cssH - padTop - padBottom);
 
-    // Subtle green gridlines
-    ctx.strokeStyle = 'rgba(20, 83, 45, 0.55)';
+    // Subtle Night Owl gridlines
+    ctx.strokeStyle = 'rgba(0, 90, 112, 0.48)';
     ctx.lineWidth = 0.85;
     ctx.beginPath();
     const xDivs = 8;
@@ -533,7 +533,7 @@ export function createArduinoInstrument({ callbacks = {} } = {}) {
     }
     ctx.stroke();
 
-    ctx.strokeStyle = '#14532d';
+    ctx.strokeStyle = '#123C47';
     ctx.lineWidth = 1;
     ctx.strokeRect(padLeft + 0.5, padTop + 0.5, plotW - 1, plotH - 1);
 
@@ -558,7 +558,7 @@ export function createArduinoInstrument({ callbacks = {} } = {}) {
     }
 
     if (visibleSeries.length === 0 || channelOrder.length === 0 || !Number.isFinite(minVal)) {
-      ctx.fillStyle = '#64748b';
+      ctx.fillStyle = '#9E9597';
       ctx.font = "600 11px 'JetBrains Mono', ui-monospace, monospace";
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
@@ -602,7 +602,7 @@ export function createArduinoInstrument({ callbacks = {} } = {}) {
     const valToY = (v) => padTop + ((maxVal - v) / ySpan) * plotH;
 
     // Y-axis min / mid / max labels
-    ctx.fillStyle = '#94a3b8';
+    ctx.fillStyle = '#BDB6B8';
     ctx.font = "700 9.5px 'JetBrains Mono', ui-monospace, monospace";
     ctx.textAlign = 'right';
     ctx.textBaseline = 'middle';

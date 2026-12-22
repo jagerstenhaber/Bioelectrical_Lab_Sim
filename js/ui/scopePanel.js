@@ -920,12 +920,12 @@ export function createScopeInstrument({ callbacks = {} } = {}) {
     ctx.scale(dpr, dpr);
 
     // 1. Pitch-black CRT background
-    ctx.fillStyle = '#030806';
+    ctx.fillStyle = '#050506';
     ctx.fillRect(0, 0, cssW, cssH);
 
     // Subtle radial CRT phosphor glow
     const grad = ctx.createRadialGradient(cssW * 0.5, cssH * 0.5, 10, cssW * 0.5, cssH * 0.5, Math.max(cssW, cssH) * 0.7);
-    grad.addColorStop(0, 'rgba(20, 83, 45, 0.16)');
+    grad.addColorStop(0, 'rgba(0, 90, 112, 0.16)');
     grad.addColorStop(1, 'rgba(0, 0, 0, 0)');
     ctx.fillStyle = grad;
     ctx.fillRect(0, 0, cssW, cssH);
@@ -937,8 +937,8 @@ export function createScopeInstrument({ callbacks = {} } = {}) {
     const centerX = padX + plotW / 2;
     const centerY = padY + plotH / 2;
 
-    // 2. 10x8 Dark-green graticule
-    ctx.strokeStyle = '#14532d';
+    // 2. 10x8 Night Owl graticule
+    ctx.strokeStyle = '#123C47';
     ctx.lineWidth = 1;
     ctx.beginPath();
     for (let c = 0; c <= GRID_COLS; c++) {
@@ -954,7 +954,7 @@ export function createScopeInstrument({ callbacks = {} } = {}) {
     ctx.stroke();
 
     // Subtle center crosshairs + subdivision ticks
-    ctx.strokeStyle = '#166534';
+    ctx.strokeStyle = '#1A5463';
     ctx.lineWidth = 1.25;
     ctx.beginPath();
     ctx.moveTo(padX, Math.round(centerY) + 0.5);
@@ -1054,10 +1054,10 @@ export function createScopeInstrument({ callbacks = {} } = {}) {
     };
 
     if (config.ch0.enabled && viewCh0.valid) {
-      drawTrace(viewCh0.samples, config.ch0, '#22ff66', 'rgba(34, 255, 102, 0.45)');
+      drawTrace(viewCh0.samples, config.ch0, '#1FCEB6', 'rgba(31, 206, 182, 0.45)');
     }
     if (config.ch1.enabled && viewCh1.valid) {
-      drawTrace(viewCh1.samples, config.ch1, '#facc15', 'rgba(250, 204, 21, 0.45)');
+      drawTrace(viewCh1.samples, config.ch1, '#F3AA00', 'rgba(243, 170, 0, 0.45)');
     }
 
     // 4. Trigger level dashed reference & right-edge tick
@@ -1067,7 +1067,7 @@ export function createScopeInstrument({ callbacks = {} } = {}) {
       if (trigY >= padY - 2 && trigY <= padY + plotH + 2) {
         const clampedTrigY = clamp(trigY, padY + 2, padY + plotH - 2);
         ctx.save();
-        ctx.strokeStyle = 'rgba(251, 146, 60, 0.65)';
+        ctx.strokeStyle = 'rgba(243, 170, 0, 0.72)';
         ctx.lineWidth = 1.2;
         ctx.setLineDash([4, 4]);
         ctx.beginPath();
@@ -1076,8 +1076,8 @@ export function createScopeInstrument({ callbacks = {} } = {}) {
         ctx.stroke();
         ctx.restore();
 
-        // Solid orange trigger arrow on right edge
-        ctx.fillStyle = '#fb923c';
+        // Solid amber trigger arrow on right edge
+        ctx.fillStyle = '#F3AA00';
         ctx.beginPath();
         ctx.moveTo(padX + plotW, clampedTrigY);
         ctx.lineTo(padX + plotW - 8, clampedTrigY - 4.5);
@@ -1107,20 +1107,20 @@ export function createScopeInstrument({ callbacks = {} } = {}) {
         const tagX = clamp(x - tagW / 2, padX + 2, padX + plotW - tagW - 2);
         ctx.fillStyle = color;
         ctx.fillRect(tagX, padY + 2, tagW, tagH);
-        ctx.fillStyle = '#041016';
+        ctx.fillStyle = '#000000';
         ctx.font = 'bold 9.5px monospace';
         ctx.textAlign = 'center';
         ctx.fillText(label, tagX + tagW / 2, padY + 12);
       };
 
-      drawCursor(config.cursor1Frac, 'C1', '#22f3ff');
-      drawCursor(config.cursor2Frac, 'C2', '#f472b6');
+      drawCursor(config.cursor1Frac, 'C1', '#12D0FF');
+      drawCursor(config.cursor2Frac, 'C2', '#FE649F');
     }
 
     ctx.restore(); // end clip
 
-    if (config.ch0.enabled) drawGndMarker(config.ch0.vPos, '#22ff66', '0');
-    if (config.ch1.enabled) drawGndMarker(config.ch1.vPos, '#facc15', '1');
+    if (config.ch0.enabled) drawGndMarker(config.ch0.vPos, '#1FCEB6', '0');
+    if (config.ch1.enabled) drawGndMarker(config.ch1.vPos, '#F3AA00', '1');
 
     ctx.restore(); // end dpr scale
 
