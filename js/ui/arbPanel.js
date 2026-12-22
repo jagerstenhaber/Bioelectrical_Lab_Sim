@@ -383,7 +383,7 @@ export function createArbInstrument({ callbacks = {} } = {}) {
     ctx.scale(dpr, dpr);
 
     // 1. Pitch-black CRT background
-    ctx.fillStyle = '#030806';
+    ctx.fillStyle = '#050506';
     ctx.fillRect(0, 0, cssW, cssH);
 
     const grad = ctx.createRadialGradient(
@@ -394,7 +394,7 @@ export function createArbInstrument({ callbacks = {} } = {}) {
       cssH * 0.5,
       Math.max(cssW, cssH) * 0.72
     );
-    grad.addColorStop(0, 'rgba(14, 116, 144, 0.14)');
+    grad.addColorStop(0, 'rgba(0, 90, 112, 0.16)');
     grad.addColorStop(1, 'rgba(0, 0, 0, 0)');
     ctx.fillStyle = grad;
     ctx.fillRect(0, 0, cssW, cssH);
@@ -422,10 +422,10 @@ export function createArbInstrument({ callbacks = {} } = {}) {
     const rateHz = clampNum(currentConfig.updateRateHz, ARB_MIN_RATE_HZ, ARB_MAX_RATE_HZ, 1000);
     const durationSec = maxPoints > 0 ? maxPoints / rateHz : 1.0;
 
-    // 2. Dark teal graticule grid
+    // 2. Night Owl graticule grid
     const cols = 8;
     const rows = 4;
-    ctx.strokeStyle = 'rgba(20, 83, 45, 0.65)';
+    ctx.strokeStyle = 'rgba(0, 90, 112, 0.5)';
     ctx.lineWidth = 0.9;
     ctx.beginPath();
     for (let c = 0; c <= cols; c++) {
@@ -441,7 +441,7 @@ export function createArbInstrument({ callbacks = {} } = {}) {
     ctx.stroke();
 
     // Zero baseline
-    ctx.strokeStyle = 'rgba(34, 243, 255, 0.25)';
+    ctx.strokeStyle = 'rgba(18, 208, 255, 0.28)';
     ctx.lineWidth = 1;
     ctx.beginPath();
     ctx.moveTo(padLeft, Math.round(midY) + 0.5);
@@ -450,7 +450,7 @@ export function createArbInstrument({ callbacks = {} } = {}) {
 
     // Axis labels (Amplitude V & Time s)
     ctx.font = "700 9px 'JetBrains Mono', ui-monospace, monospace";
-    ctx.fillStyle = '#64748b';
+    ctx.fillStyle = '#9E9597';
     ctx.textAlign = 'right';
     ctx.textBaseline = 'middle';
     ctx.fillText(`+${yMax}V`, padLeft - 4, padTop + 4);
@@ -511,14 +511,14 @@ export function createArbInstrument({ callbacks = {} } = {}) {
 
     const hasAnyTrace = Boolean((ao0Info?.count || 0) > 0 || (ao1Info?.count || 0) > 0);
     if (ao1Info?.count > 0) {
-      drawChannelTrace(ao1Info, currentConfig.ao1, '#facc15', 'rgba(250, 204, 21, 0.4)');
+      drawChannelTrace(ao1Info, currentConfig.ao1, '#F3AA00', 'rgba(243, 170, 0, 0.42)');
     }
     if (ao0Info?.count > 0) {
-      drawChannelTrace(ao0Info, currentConfig.ao0, '#22ff66', 'rgba(34, 255, 102, 0.45)');
+      drawChannelTrace(ao0Info, currentConfig.ao0, '#1FCEB6', 'rgba(31, 206, 182, 0.45)');
     }
 
     if (!hasAnyTrace) {
-      ctx.fillStyle = 'rgba(148, 163, 184, 0.72)';
+      ctx.fillStyle = 'rgba(158, 149, 151, 0.8)';
       ctx.font = "700 10.5px 'JetBrains Mono', ui-monospace, monospace";
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';

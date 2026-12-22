@@ -500,8 +500,8 @@ export function createBodeInstrument({ callbacks = {} } = {}) {
     ctx.save();
     ctx.scale(dpr, dpr);
 
-    // 1. Pitch-black CRT background + radial dark-green phosphor glow
-    ctx.fillStyle = '#030806';
+    // 1. Pitch-black CRT background + radial Night Owl glow
+    ctx.fillStyle = '#050506';
     ctx.fillRect(0, 0, cssW, cssH);
 
     const grad = ctx.createRadialGradient(
@@ -512,7 +512,7 @@ export function createBodeInstrument({ callbacks = {} } = {}) {
       cssH * 0.5,
       Math.max(cssW, cssH) * 0.72
     );
-    grad.addColorStop(0, 'rgba(20, 83, 45, 0.16)');
+    grad.addColorStop(0, 'rgba(0, 90, 112, 0.16)');
     grad.addColorStop(1, 'rgba(0, 0, 0, 0)');
     ctx.fillStyle = grad;
     ctx.fillRect(0, 0, cssW, cssH);
@@ -557,7 +557,7 @@ export function createBodeInstrument({ callbacks = {} } = {}) {
     const maxExp = Math.ceil(logStop);
 
     // Minor sub-decade lines (2..9)
-    ctx.strokeStyle = 'rgba(20, 83, 45, 0.45)';
+    ctx.strokeStyle = 'rgba(0, 90, 112, 0.35)';
     ctx.lineWidth = 0.8;
     ctx.beginPath();
     for (let exp = minExp; exp <= maxExp; exp++) {
@@ -575,10 +575,10 @@ export function createBodeInstrument({ callbacks = {} } = {}) {
     ctx.stroke();
 
     // Major decade lines + frequency labels
-    ctx.strokeStyle = '#14532d';
+    ctx.strokeStyle = '#123C47';
     ctx.lineWidth = 1;
     ctx.font = "700 9.5px 'JetBrains Mono', ui-monospace, monospace";
-    ctx.fillStyle = '#64748b';
+    ctx.fillStyle = '#9E9597';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'top';
 
@@ -603,23 +603,23 @@ export function createBodeInstrument({ callbacks = {} } = {}) {
     ctx.textBaseline = 'middle';
     for (let db = dbMin; db <= dbMax + 0.001; db += dbStep) {
       const y = Math.round(dbToY(db)) + 0.5;
-      ctx.strokeStyle = db === 0 ? '#166534' : '#14532d';
+      ctx.strokeStyle = db === 0 ? '#1A5463' : '#123C47';
       ctx.lineWidth = db === 0 ? 1.15 : 0.9;
       ctx.beginPath();
       ctx.moveTo(padLeft, y);
       ctx.lineTo(padLeft + plotW, y);
       ctx.stroke();
 
-      ctx.fillStyle = db === 0 ? '#94a3b8' : '#64748b';
+      ctx.fillStyle = db === 0 ? '#CFCACB' : '#9E9597';
       ctx.fillText(`${Math.round(db)}`, padLeft - 5, y);
     }
 
     // Top Pane Border & Label
-    ctx.strokeStyle = '#1e3a2f';
+    ctx.strokeStyle = '#1F4A56';
     ctx.lineWidth = 1;
     ctx.strokeRect(padLeft + 0.5, magTop + 0.5, plotW - 1, magH - 1);
 
-    ctx.fillStyle = 'rgba(34, 243, 255, 0.85)';
+    ctx.fillStyle = '#12D0FF';
     ctx.textAlign = 'left';
     ctx.textBaseline = 'top';
     ctx.fillText('MAG (dB)', padLeft + 6, magTop + 4);
@@ -630,24 +630,24 @@ export function createBodeInstrument({ callbacks = {} } = {}) {
     ctx.textBaseline = 'middle';
     for (const deg of phaseTicks) {
       const y = Math.round(phaseToY(deg)) + 0.5;
-      ctx.strokeStyle = deg === 0 ? '#166534' : '#14532d';
+      ctx.strokeStyle = deg === 0 ? '#1A5463' : '#123C47';
       ctx.lineWidth = deg === 0 ? 1.15 : 0.9;
       ctx.beginPath();
       ctx.moveTo(padLeft, y);
       ctx.lineTo(padLeft + plotW, y);
       ctx.stroke();
 
-      ctx.fillStyle = deg === 0 ? '#94a3b8' : '#64748b';
+      ctx.fillStyle = deg === 0 ? '#CFCACB' : '#9E9597';
       const degLabel = deg > 0 ? `+${deg}°` : `${deg}°`;
       ctx.fillText(degLabel, padLeft - 5, y);
     }
 
     // Bottom Pane Border & Label
-    ctx.strokeStyle = '#1e3a2f';
+    ctx.strokeStyle = '#1F4A56';
     ctx.lineWidth = 1;
     ctx.strokeRect(padLeft + 0.5, phaseTop + 0.5, plotW - 1, phaseH - 1);
 
-    ctx.fillStyle = 'rgba(34, 255, 102, 0.85)';
+    ctx.fillStyle = '#1FCEB6';
     ctx.textAlign = 'left';
     ctx.textBaseline = 'top';
     ctx.fillText('PHASE (°)', padLeft + 6, phaseTop + 4);
@@ -667,7 +667,7 @@ export function createBodeInstrument({ callbacks = {} } = {}) {
       if (minus3Db >= dbMin && minus3Db <= dbMax) {
         const y3 = dbToY(minus3Db);
         ctx.save();
-        ctx.strokeStyle = 'rgba(245, 158, 11, 0.55)';
+        ctx.strokeStyle = 'rgba(243, 170, 0, 0.55)';
         ctx.lineWidth = 1.1;
         ctx.setLineDash([4, 4]);
         ctx.beginPath();
@@ -676,7 +676,7 @@ export function createBodeInstrument({ callbacks = {} } = {}) {
         ctx.stroke();
         ctx.restore();
 
-        ctx.fillStyle = 'rgba(251, 191, 36, 0.78)';
+        ctx.fillStyle = 'rgba(243, 170, 0, 0.85)';
         ctx.font = "700 9px 'JetBrains Mono', ui-monospace, monospace";
         ctx.textAlign = 'right';
         ctx.textBaseline = 'bottom';
@@ -685,11 +685,11 @@ export function createBodeInstrument({ callbacks = {} } = {}) {
 
       // Bright Cyan Magnitude Curve
       ctx.save();
-      ctx.strokeStyle = '#22f3ff';
+      ctx.strokeStyle = '#12D0FF';
       ctx.lineWidth = 2.5;
       ctx.lineJoin = 'round';
       ctx.lineCap = 'round';
-      ctx.shadowColor = 'rgba(34, 243, 255, 0.45)';
+      ctx.shadowColor = 'rgba(18, 208, 255, 0.45)';
       ctx.shadowBlur = 6;
       ctx.beginPath();
       let startedMag = false;
@@ -721,13 +721,13 @@ export function createBodeInstrument({ callbacks = {} } = {}) {
           if (cx < padLeft - 4 || cx > padLeft + plotW + 4) continue;
 
           ctx.save();
-          ctx.fillStyle = '#fbbf24';
-          ctx.shadowColor = 'rgba(251, 191, 36, 0.85)';
+          ctx.fillStyle = '#F3AA00';
+          ctx.shadowColor = 'rgba(243, 170, 0, 0.85)';
           ctx.shadowBlur = 8;
           ctx.beginPath();
           ctx.arc(cx, cy, 4.2, 0, Math.PI * 2);
           ctx.fill();
-          ctx.strokeStyle = '#fef3c7';
+          ctx.strokeStyle = '#FFF2E8';
           ctx.lineWidth = 1.2;
           ctx.stroke();
           ctx.restore();
@@ -739,11 +739,11 @@ export function createBodeInstrument({ callbacks = {} } = {}) {
           const lx = preferLeft ? cx - 7 : cx + 7;
           const ly = clamp(cy - 8, magTop + 10, magTop + magH - 10);
 
-          ctx.fillStyle = 'rgba(3, 8, 6, 0.85)';
+          ctx.fillStyle = 'rgba(5, 5, 6, 0.88)';
           const boxX = preferLeft ? lx - textW - 4 : lx - 2;
           ctx.fillRect(boxX, ly - 6, textW + 6, 13);
 
-          ctx.fillStyle = '#fbbf24';
+          ctx.fillStyle = '#F3AA00';
           ctx.textAlign = preferLeft ? 'right' : 'left';
           ctx.textBaseline = 'middle';
           ctx.fillText(fcText, lx, ly);
@@ -759,11 +759,11 @@ export function createBodeInstrument({ callbacks = {} } = {}) {
       ctx.clip();
 
       ctx.save();
-      ctx.strokeStyle = '#22ff66';
+      ctx.strokeStyle = '#1FCEB6';
       ctx.lineWidth = 2.2;
       ctx.lineJoin = 'round';
       ctx.lineCap = 'round';
-      ctx.shadowColor = 'rgba(34, 255, 102, 0.4)';
+      ctx.shadowColor = 'rgba(31, 206, 182, 0.42)';
       ctx.shadowBlur = 5;
       ctx.beginPath();
       let prevP = null;
@@ -793,7 +793,7 @@ export function createBodeInstrument({ callbacks = {} } = {}) {
       if (cursorFreq) {
         const cx = clamp(freqToX(cursorFreq), padLeft, padLeft + plotW);
         ctx.save();
-        ctx.strokeStyle = 'rgba(34, 243, 255, 0.88)';
+        ctx.strokeStyle = 'rgba(18, 208, 255, 0.88)';
         ctx.lineWidth = 1.4;
         ctx.setLineDash([4, 3]);
         ctx.beginPath();
@@ -809,12 +809,12 @@ export function createBodeInstrument({ callbacks = {} } = {}) {
           const my = clamp(dbToY(sample.magDb), magTop + 2, magTop + magH - 2);
           const py = clamp(phaseToY(sample.phaseDeg), phaseTop + 2, phaseTop + phaseH - 2);
 
-          ctx.fillStyle = '#22f3ff';
+          ctx.fillStyle = '#12D0FF';
           ctx.beginPath();
           ctx.arc(cx, my, 3.2, 0, Math.PI * 2);
           ctx.fill();
 
-          ctx.fillStyle = '#22ff66';
+          ctx.fillStyle = '#1FCEB6';
           ctx.beginPath();
           ctx.arc(cx, py, 3.0, 0, Math.PI * 2);
           ctx.fill();
