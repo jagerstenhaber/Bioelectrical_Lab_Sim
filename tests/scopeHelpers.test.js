@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 
 import {
   DEFAULT_SCOPE_CONFIG,
+  SCOPE_SOURCES,
   createDefaultScopeConfig,
   computeAutoscale,
   formatCursorDelta
@@ -148,4 +149,42 @@ test('computeAutoscale uses AC swing around vAvg and keeps triggerLevel at 0 V w
   assert.ok(autoDc.ch0VoltsPerDiv >= 1);
   assert.equal(autoDc.triggerLevel, 2.5);
 });
+
+test('SCOPE_SOURCES exposes AI0-AI7 plus FGEN/AO0/AO1/PROBE and createDefaultScopeConfig validates them', () => {
+  assert.deepEqual(
+    SCOPE_SOURCES.map((s) => ({ value: s.value, label: s.label })),
+    [
+      { value: 'AI0', label: 'ELVIS AI 0' },
+      { value: 'AI1', label: 'ELVIS AI 1' },
+      { value: 'AI2', label: 'ELVIS AI 2' },
+      { value: 'AI3', label: 'ELVIS AI 3' },
+      { value: 'AI4', label: 'ELVIS AI 4' },
+      { value: 'AI5', label: 'ELVIS AI 5' },
+      { value: 'AI6', label: 'ELVIS AI 6' },
+      { value: 'AI7', label: 'ELVIS AI 7' },
+      { value: 'FGEN', label: 'ELVIS FGEN' },
+      { value: 'AO0', label: 'ELVIS AO 0 (ARB)' },
+      { value: 'AO1', label: 'ELVIS AO 1 (ARB)' },
+      { value: 'PROBE', label: 'Board Probe' }
+    ]
+  );
+
+  for (let i = 2; i <= 7; i += 1) {
+    const src = `AI${i}`;
+    const cfg = createDefaultScopeConfig({
+      ch0: { enabled: true, source: src },
+      ch1: { enabled: true, source: src }
+    });
+    assert.equal(cfg.ch0.source, src);
+    assert.equal(cfg.ch1.source, src);
+  }
+
+  const invalid = createDefaultScopeConfig({
+    ch0: { source: 'AI8' },
+    ch1: { source: 'AI9' }
+  });
+  assert.equal(invalid.ch0.source, 'AI0');
+  assert.equal(invalid.ch1.source, 'AI1');
+});
+
 

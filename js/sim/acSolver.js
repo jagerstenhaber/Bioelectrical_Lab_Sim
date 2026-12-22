@@ -2,6 +2,7 @@ import { analyzeCircuit } from '../connectivity.js';
 import { clamp, solveComplexLinearSystem } from './linearAlgebra.js';
 import { solveDcCircuit } from './dcSolver.js';
 import {
+  ELVIS_AI_CHANNELS,
   SOLVER_CONSTANTS,
   buildNodeIndexMap,
   buildStripToNetMap,
@@ -12,6 +13,7 @@ import {
   createDefaultSimConfig,
   createZeroMatrix,
   extractCircuitElements,
+  getElvisAiChannel,
   getNetIdForHole,
   isElvisStripConnected,
   stampComplexAdmittance,
@@ -34,7 +36,11 @@ export const DEFAULT_BODE_CONFIG = Object.freeze({
   cursorFreqHz: null
 });
 
-const VALID_SOURCES = new Set(['AI0', 'AI1', 'FGEN', 'PROBE']);
+const VALID_SOURCES = new Set([
+  ...ELVIS_AI_CHANNELS.map((ch) => ch.id),
+  'FGEN',
+  'PROBE'
+]);
 const CUTOFF_DROP_DB = 20 * Math.log10(Math.SQRT2); // ~3.0103 dB
 
 /**
@@ -293,12 +299,9 @@ export function solveBodeSweep({
       return { valid: true, posNet: primaryStimulusNet, negNet: null };
     }
 
-    if (sourceType === 'AI0' || sourceType === 'AI1') {
-      const label = sourceType === 'AI0' ? 'AI 0' : 'AI 1';
-      const posStrip = sourceType === 'AI0' ? 'ELVIS_ROW_1' : 'ELVIS_ROW_3';
-      const posHole = sourceType === 'AI0' ? 'ELV_1A' : 'ELV_3A';
-      const negStrip = sourceType === 'AI0' ? 'ELVIS_ROW_2' : 'ELVIS_ROW_4';
-      const negHole = sourceType === 'AI0' ? 'ELV_2A' : 'ELV_4A';
+    const aiCh = getElvisAiChannel(sourceType);
+    if (aiCh) {
+      const { label, posStrip, posHole, negStrip, negHole } = aiCh;
 
       if (!breadboard.elvisMode) {
         return { valid: false, reason: `ELVIS ${label} (${roleLabel}) requires NI ELVIS II mode.` };

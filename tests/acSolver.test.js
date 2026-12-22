@@ -596,5 +596,145 @@ test('9. solveBodeSweep exposes cutoffHz, mutes saturated op-amp AC gain, and ro
   }
 });
 
+test('10. Bode Analyzer exposes AI 0-AI 7 and solveBodeSweep resolves AI 2-AI 7 single-ended, differential, and error cases', async () => {
+  const { ELVIS_AI_CHANNELS } = await import('../js/sim/circuitElements.js');
+  const { BODE_INPUT_SOURCES, BODE_OUTPUT_SOURCES } = await import('../js/ui/bodePanel.js');
+
+  const expectedAi = Array.from({ length: 8 }, (_, i) => ({
+    value: `AI${i}`,
+    label: `ELVIS AI ${i}`
+  }));
+  assert.deepEqual(
+    BODE_INPUT_SOURCES.map((s) => ({ value: s.value, label: s.label })),
+    [...expectedAi, { value: 'FGEN', label: 'ELVIS FGEN' }, { value: 'PROBE', label: 'Board Probe' }]
+  );
+  assert.deepEqual(
+    BODE_OUTPUT_SOURCES.map((s) => ({ value: s.value, label: s.label })),
+    [...expectedAi, { value: 'PROBE', label: 'Board Probe' }]
+  );
+
+  for (let i = 0; i <= 7; i += 1) {
+    const src = `AI${i}`;
+    const cfg = createDefaultBodeConfig({ inputSource: src, outputSource: src });
+    assert.equal(cfg.inputSource, src);
+    assert.equal(cfg.outputSource, src);
+  }
+  const invalid = createDefaultBodeConfig({ inputSource: 'AI8', outputSource: 'AI9' });
+  assert.equal(invalid.inputSource, 'AI0');
+  assert.equal(invalid.outputSource, 'AI1');
+
+  const bb = new BreadboardModel({ elvisMode: true });
+  const placedParts = [
+    { id: 'r1', partId: 'resistor-1k-1pct', pinHoles: { P1: 'a10', P2: 'a14' } },
+    { id: 'c1', partId: 'cap-100nf', pinHoles: { P1: 'b14', P2: 'b18' } }
+  ];
+  const baseWires = [
+    { id: 'w_fgen', holeA: 'ELV_33A', holeB: 'e10', colorName: 'Yellow' },
+    { id: 'w_gnd', holeA: 'e18', holeB: 'ELV_49A', colorName: 'Black' }
+  ];
+
+  // 10a. RC LPF using AI2..AI7 as input/output pairs across non-A columns
+  for (let i = 2; i <= 7; i += 1) {
+    const inCh = ELVIS_AI_CHANNELS[i];
+    const outIdx = i === 7 ? 2 : i + 1;
+    const outCh = ELVIS_AI_CHANNELS[outIdx];
+    const wires = [
+      ...baseWires,
+      { id: `w_in_${i}`, holeA: `ELV_${inCh.posRow}B`, holeB: 'd10', colorName: 'Green' },
+      { id: `w_out_${outIdx}`, holeA: `ELV_${outCh.posRow}D`, holeB: 'd14', colorName: 'Blue' }
+    ];
+    const res = solveBodeSweep({
+      breadboard: bb,
+      placedParts,
+      wires,
+      catalogMap: CATALOG,
+      bodeConfig: {
+        startFreqHz: 10,
+        stopFreqHz: 100000,
+        stepsPerDecade: 20,
+        inputSource: inCh.id,
+        outputSource: outCh.id
+      }
+    });
+    assert.equal(res.valid, true, `Expected valid Bode sweep for ${inCh.id} -> ${outCh.id}, got ${res.reason}`);
+    assertApprox(res.passbandGainDb, 0, 0.15, `${inCh.id} -> ${outCh.id} passband`);
+    const falling = res.cutoffs.find((c) => c.direction === 'falling');
+    assert.ok(falling, `Expected falling -3dB cutoff for ${inCh.id} -> ${outCh.id}`);
+    assertApprox(falling.freqHz, 1591.55, 30, `${inCh.id} -> ${outCh.id} fc`);
+    const phaseAtFc = interpolateAtFreq(res.freqsHz, res.phaseDeg, 1591.55);
+    assertApprox(phaseAtFc, -45.0, 3.0, `${inCh.id} -> ${outCh.id} phase at fc`);
+  }
+
+  // 10b. Differential Bode output across R1 using AI4+ (Vin) and AI4- (Vout) yields high-pass response
+  {
+    const wires = [
+      ...baseWires,
+      { id: 'w_ai4p', holeA: 'ELV_9B', holeB: 'c10', colorName: 'Green' },
+      { id: 'w_ai4n', holeA: 'ELV_10C', holeB: 'c14', colorName: 'Blue' }
+    ];
+    const res = solveBodeSweep({
+      breadboard: bb,
+      placedParts,
+      wires,
+      catalogMap: CATALOG,
+      bodeConfig: {
+        startFreqHz: 10,
+        stopFreqHz: 100000,
+        stepsPerDecade: 20,
+        inputSource: 'FGEN',
+        outputSource: 'AI4'
+      }
+    });
+    assert.equal(res.valid, true, `Expected valid differential AI4 sweep, got ${res.reason}`);
+    assertApprox(res.passbandGainDb, 0, 0.15, 'Differential AI4 HPF passband');
+    const rising = res.cutoffs.find((c) => c.direction === 'rising');
+    assert.ok(rising, 'Expected rising -3dB cutoff for differential AI4 across R1');
+    assertApprox(rising.freqHz, 1591.55, 30, 'Differential AI4 HPF fc');
+  }
+
+  // 10c. Error diagnostics: non-ELVIS mode, unwired AI6+, floating AI5-
+  {
+    const bbNoElvis = new BreadboardModel({ elvisMode: false });
+    const resNoElvis = solveBodeSweep({
+      breadboard: bbNoElvis,
+      placedParts,
+      wires: [],
+      catalogMap: CATALOG,
+      simConfig: { powered: true, fgen: { enabled: true, probeHole: 'a10' } },
+      bodeConfig: { inputSource: 'AI2', outputSource: 'PROBE', outputProbeHole: 'a14' }
+    });
+    assert.equal(resNoElvis.valid, false);
+    assert.match(resNoElvis.reason, /NI ELVIS II mode/);
+  }
+  {
+    const resUnwired = solveBodeSweep({
+      breadboard: bb,
+      placedParts,
+      wires: baseWires,
+      catalogMap: CATALOG,
+      bodeConfig: { inputSource: 'FGEN', outputSource: 'AI6' }
+    });
+    assert.equal(resUnwired.valid, false);
+    assert.match(resUnwired.reason, /AI 6\+/);
+  }
+  {
+    const wires = [
+      ...baseWires,
+      { id: 'w_ai5p', holeA: 'ELV_11A', holeB: 'c10', colorName: 'Green' },
+      { id: 'w_ai5n', holeA: 'ELV_12A', holeB: 'a55', colorName: 'Blue' }
+    ];
+    const resFloatNeg = solveBodeSweep({
+      breadboard: bb,
+      placedParts,
+      wires,
+      catalogMap: CATALOG,
+      bodeConfig: { inputSource: 'FGEN', outputSource: 'AI5' }
+    });
+    assert.equal(resFloatNeg.valid, false);
+    assert.match(resFloatNeg.reason, /AI 5-.*floating/i);
+  }
+});
+
+
 
 

@@ -200,6 +200,38 @@ export function isElvisStripConnected(breadboard, connectivity, stripId) {
   return false;
 }
 
+/**
+ * Shared NI ELVIS II analog input channel metadata (AI 0 – AI 7, Rows 1–16).
+ */
+export const ELVIS_AI_CHANNELS = Object.freeze(
+  Array.from({ length: 8 }, (_, index) => {
+    const posRow = index * 2 + 1;
+    const negRow = index * 2 + 2;
+    return Object.freeze({
+      id: `AI${index}`,
+      index,
+      label: `AI ${index}`,
+      posRow,
+      negRow,
+      posStrip: `ELVIS_ROW_${posRow}`,
+      posHole: `ELV_${posRow}A`,
+      negStrip: `ELVIS_ROW_${negRow}`,
+      negHole: `ELV_${negRow}A`
+    });
+  })
+);
+
+const ELVIS_AI_CHANNEL_MAP = new Map(ELVIS_AI_CHANNELS.map((ch) => [ch.id, ch]));
+
+/**
+ * Looks up an NI ELVIS II analog input descriptor by source ID (e.g. 'AI0'..'AI7').
+ * @param {string} sourceId
+ * @returns {object | null}
+ */
+export function getElvisAiChannel(sourceId) {
+  return ELVIS_AI_CHANNEL_MAP.get(sourceId) || null;
+}
+
 function isSensorStripConnected(breadboard, connectivity, stripId) {
   const holes = breadboard.strips.get(stripId);
   if (!holes || holes.length === 0) return false;

@@ -495,6 +495,55 @@ async function main() {
           console.log(`[flow:pulseox-ac-autoscale] FAIL — ${JSON.stringify(scopeInfo)}`);
         }
         await cdp.screenshot(screenshotDir, 'pulseox_autoscale.png');
+
+        // Verify Scope exposes AI 0-AI 7 and resolves AI 5 live
+        const expectedScopeValues = [
+          'AI0', 'AI1', 'AI2', 'AI3', 'AI4', 'AI5', 'AI6', 'AI7',
+          'FGEN', 'AO0', 'AO1', 'PROBE'
+        ];
+        const scopeAiRes = await cdp.eval(`(() => {
+          const s0 = document.querySelector('[data-scope-ch-source="0"]');
+          const s1 = document.querySelector('[data-scope-ch-source="1"]');
+          const vals0 = s0 ? Array.from(s0.options).map(o => o.value) : [];
+          const vals1 = s1 ? Array.from(s1.options).map(o => o.value) : [];
+          const ch1Enable = document.querySelector('[data-scope-ch-enabled="1"]');
+          if (ch1Enable && !ch1Enable.checked) {
+            ch1Enable.checked = true;
+            ch1Enable.dispatchEvent(new Event('change', { bubbles: true }));
+          }
+          if (s1) {
+            s1.value = 'AI5';
+            s1.dispatchEvent(new Event('change', { bubbles: true }));
+          }
+          return { vals0, vals1, selected1: s1?.value || '' };
+        })()`);
+        await sleep(250);
+        const meas1Text = await cdp.eval(`document.querySelector('[data-scope-meas-1]')?.textContent?.trim() || ''`);
+        await recordView('preset-pulseox-tia-scope-ai5');
+        await cdp.eval(`(() => {
+          const ch1Enable = document.querySelector('[data-scope-ch-enabled="1"]');
+          if (ch1Enable && ch1Enable.checked) {
+            ch1Enable.checked = false;
+            ch1Enable.dispatchEvent(new Event('change', { bubbles: true }));
+          }
+        })()`);
+        await sleep(150);
+        flowsChecked += 1;
+        const valsOk =
+          JSON.stringify(scopeAiRes.vals0) === JSON.stringify(expectedScopeValues) &&
+          JSON.stringify(scopeAiRes.vals1) === JSON.stringify(expectedScopeValues) &&
+          scopeAiRes.selected1 === 'AI5';
+        const measOk = meas1Text.includes('AI 5+');
+        if (valsOk && measOk) {
+          flowsPassed += 1;
+          console.log(`[flow:scope-ai2-ai7] PASS (meas1="${meas1Text}")`);
+        } else {
+          failures.push({
+            label: 'flow:scope-ai2-ai7',
+            problems: [JSON.stringify({ scopeAiRes, meas1Text })]
+          });
+          console.log(`[flow:scope-ai2-ai7] FAIL — ${JSON.stringify({ scopeAiRes, meas1Text })}`);
+        }
       }
 
       if (presetId === 'arb-ekg-fir') {
@@ -507,6 +556,65 @@ async function main() {
           console.log(`[flow:arb-ekg-fir-clean] FAIL — ${res.report.warningText}`);
         }
         await cdp.screenshot(screenshotDir, 'arb_ekg_fir.png');
+      }
+
+      if (presetId === 'rc-lowpass') {
+        await cdp.eval(`(() => {
+          const bodeTab = Array.from(document.querySelectorAll('[data-dock-tabs] button, [data-dock-rail-list] button'))
+            .find(b => /Bode/i.test(b.textContent || b.title));
+          if (bodeTab) bodeTab.click();
+        })()`);
+        await sleep(300);
+
+        const expectedBodeIn = [
+          'AI0', 'AI1', 'AI2', 'AI3', 'AI4', 'AI5', 'AI6', 'AI7',
+          'FGEN', 'PROBE'
+        ];
+        const expectedBodeOut = [
+          'AI0', 'AI1', 'AI2', 'AI3', 'AI4', 'AI5', 'AI6', 'AI7',
+          'PROBE'
+        ];
+        const bodeAiRes = await cdp.eval(`(() => {
+          const inSel = document.querySelector('[data-bode-in-source]');
+          const outSel = document.querySelector('[data-bode-out-source]');
+          const inVals = inSel ? Array.from(inSel.options).map(o => o.value) : [];
+          const outVals = outSel ? Array.from(outSel.options).map(o => o.value) : [];
+          if (outSel) {
+            outSel.value = 'AI4';
+            outSel.dispatchEvent(new Event('change', { bubbles: true }));
+          }
+          return { inVals, outVals, selectedOut: outSel?.value || '' };
+        })()`);
+        await sleep(250);
+        const overlayMsg = await cdp.eval(`document.querySelector('[data-bode-overlay-msg]')?.textContent?.trim() || ''`);
+        await recordView('preset-rc-lowpass-bode-ai4');
+
+        await cdp.eval(`(() => {
+          const outSel = document.querySelector('[data-bode-out-source]');
+          if (outSel) {
+            outSel.value = 'AI1';
+            outSel.dispatchEvent(new Event('change', { bubbles: true }));
+          }
+        })()`);
+        await sleep(200);
+        await cdp.screenshot(screenshotDir, 'rc_lowpass_bode.png');
+
+        flowsChecked += 1;
+        const bodeValsOk =
+          JSON.stringify(bodeAiRes.inVals) === JSON.stringify(expectedBodeIn) &&
+          JSON.stringify(bodeAiRes.outVals) === JSON.stringify(expectedBodeOut) &&
+          bodeAiRes.selectedOut === 'AI4';
+        const overlayOk = overlayMsg.includes('AI 4+');
+        if (bodeValsOk && overlayOk) {
+          flowsPassed += 1;
+          console.log(`[flow:bode-ai2-ai7] PASS (overlay="${overlayMsg}")`);
+        } else {
+          failures.push({
+            label: 'flow:bode-ai2-ai7',
+            problems: [JSON.stringify({ bodeAiRes, overlayMsg })]
+          });
+          console.log(`[flow:bode-ai2-ai7] FAIL — ${JSON.stringify({ bodeAiRes, overlayMsg })}`);
+        }
       }
     }
 

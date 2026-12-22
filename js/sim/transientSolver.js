@@ -15,6 +15,7 @@ import {
   getArbEffectiveBandwidthHz
 } from './arbModel.js';
 import {
+  ELVIS_AI_CHANNELS,
   SOLVER_CONSTANTS,
   buildNodeIndexMap,
   collectActiveNets,
@@ -26,6 +27,7 @@ import {
   createDefaultSimConfig,
   createZeroMatrix,
   extractCircuitElements,
+  getElvisAiChannel,
   getNetIdForHole,
   getPhotoresistorOhms,
   isElvisStripConnected,
@@ -50,18 +52,17 @@ const MAX_STEP_ITERATIONS = 12;
 /**
  * Collects extra probe/ELVIS strip net IDs so active pruning preserves them in MNA.
  */
-function collectExtraTransientNets(breadboard, stripToNet, fgen, arb, probeHoles) {
+function collectExtraTransientNets(breadboard, conn, stripToNet, fgen, arb, probeHoles) {
   const extraNetIds = [];
   if (breadboard.elvisMode) {
-    for (const stripId of [
-      'ELVIS_ROW_1',
-      'ELVIS_ROW_2',
-      'ELVIS_ROW_3',
-      'ELVIS_ROW_4',
-      'ELVIS_ROW_31',
-      'ELVIS_ROW_32',
-      'ELVIS_ROW_33'
-    ]) {
+    for (const ch of ELVIS_AI_CHANNELS) {
+      for (const stripId of [ch.posStrip, ch.negStrip]) {
+        if (!isElvisStripConnected(breadboard, conn, stripId)) continue;
+        const netId = stripToNet.get(stripId);
+        if (netId) extraNetIds.push(netId);
+      }
+    }
+    for (const stripId of ['ELVIS_ROW_31', 'ELVIS_ROW_32', 'ELVIS_ROW_33']) {
       const netId = stripToNet.get(stripId);
       if (netId) extraNetIds.push(netId);
     }
@@ -656,7 +657,7 @@ export function solveTransientCircuit({
     (c) => c.capacitance > 0 && c.net1 && c.net2 && c.net1 !== c.net2
   );
 
-  const extraNetIds = collectExtraTransientNets(breadboard, stripToNet, fgen, arb, probeHoles);
+  const extraNetIds = collectExtraTransientNets(breadboard, conn, stripToNet, fgen, arb, probeHoles);
 
   const allNetIds = Array.from(conn.nets.keys());
   const activeNetSet = collectActiveNets(elements, extraNetIds);
@@ -864,11 +865,17 @@ export function solveTransientCircuit({
     if (!sourceSpec || !sourceSpec.type) {
       return { valid: false, samples: null, reason: 'No channel source specified' };
     }
+    const aiCh = getElvisAiChannel(sourceSpec.type);
+    if (aiCh) {
+      return resolveElvisAiChannel(
+        aiCh.label,
+        aiCh.posStrip,
+        aiCh.posHole,
+        aiCh.negStrip,
+        aiCh.negHole
+      );
+    }
     switch (sourceSpec.type) {
-      case 'AI0':
-        return resolveElvisAiChannel('AI 0', 'ELVIS_ROW_1', 'ELV_1A', 'ELVIS_ROW_2', 'ELV_2A');
-      case 'AI1':
-        return resolveElvisAiChannel('AI 1', 'ELVIS_ROW_3', 'ELV_3A', 'ELVIS_ROW_4', 'ELV_4A');
       case 'FGEN': {
         if (!powered) {
           return { valid: false, samples: null, reason: 'Circuit power supply is off' };
@@ -976,7 +983,7 @@ export function createLiveCircuitStepper({
     elements.opamps.some((op) => op.gbwHz > 0) ||
     elements.inamps.some((ia) => ia.gbwHz > 0);
 
-  const extraNetIds = collectExtraTransientNets(breadboard, stripToNet, fgen, arb, []);
+  const extraNetIds = collectExtraTransientNets(breadboard, conn, stripToNet, fgen, arb, []);
   for (const inst of placedParts) {
     if (inst.partId !== 'arduino-nano') continue;
     const partDef = catalogMap.get(inst.partId);

@@ -804,6 +804,152 @@ test('12. Unpowered IC does not load divider; AD620 GBW rolls off at 50 kHz; coa
   }
 });
 
+test('13. ELVIS_AI_CHANNELS matches BreadboardModel rows 1-16 and transient solver resolves AI 2-AI 7 across all modes', async () => {
+  const { ELVIS_AI_CHANNELS } = await import('../js/sim/circuitElements.js');
+
+  const bb = new BreadboardModel({ elvisMode: true });
+  assert.equal(ELVIS_AI_CHANNELS.length, 8);
+  for (let i = 0; i < 8; i += 1) {
+    const ch = ELVIS_AI_CHANNELS[i];
+    assert.equal(ch.id, `AI${i}`);
+    assert.equal(ch.index, i);
+    assert.equal(ch.label, `AI ${i}`);
+    const posHole = bb.getHole(ch.posHole);
+    const negHole = bb.getHole(ch.negHole);
+    assert.ok(posHole, `Missing posHole ${ch.posHole}`);
+    assert.ok(negHole, `Missing negHole ${ch.negHole}`);
+    assert.equal(posHole.stripId, ch.posStrip);
+    assert.equal(negHole.stripId, ch.negStrip);
+    assert.equal(posHole.elvisLabel, `AI ${i}+`);
+    assert.equal(negHole.elvisLabel, `AI ${i}-`);
+  }
+
+  const placedParts = [
+    { id: 'r1', partId: 'resistor-1k-1pct', pinHoles: { P1: 'a10', P2: 'a14' } },
+    { id: 'c1', partId: 'cap-100nf', pinHoles: { P1: 'b14', P2: 'b18' } }
+  ];
+  const baseWires = [
+    { id: 'w_fgen', holeA: 'ELV_33A', holeB: 'e10', colorName: 'Yellow' },
+    { id: 'w_gnd', holeA: 'e18', holeB: 'ELV_49A', colorName: 'Black' }
+  ];
+
+  // 13a. Non-ELVIS mode fails with NI ELVIS II mode reason for AI 2-AI 7
+  {
+    const bbNoElvis = new BreadboardModel({ elvisMode: false });
+    const sim = solveTransientCircuit({
+      breadboard: bbNoElvis,
+      placedParts,
+      wires: [],
+      catalogMap: CATALOG,
+      simConfig: { powered: true },
+      totalDurationSec: 0.002,
+      numSamples: 60
+    });
+    for (let i = 2; i <= 7; i += 1) {
+      const tr = sim.getChannelTrace({ type: `AI${i}` });
+      assert.equal(tr.valid, false);
+      assert.match(tr.reason, /NI ELVIS II mode/);
+    }
+  }
+
+  // 13b. Unwired AI 2-AI 7 report "Nothing wired to ELVIS AI <n>+"
+  {
+    const conn = analyzeCircuit(bb, placedParts, baseWires, CATALOG);
+    const sim = solveTransientCircuit({
+      breadboard: bb,
+      connectivity: conn,
+      placedParts,
+      wires: baseWires,
+      catalogMap: CATALOG,
+      simConfig: { powered: true, fgen: { enabled: true, frequencyHz: 1592, amplitudeVpp: 2.0 } },
+      totalDurationSec: 0.002,
+      numSamples: 120
+    });
+    for (let i = 2; i <= 7; i += 1) {
+      const tr = sim.getChannelTrace({ type: `AI${i}` });
+      assert.equal(tr.valid, false);
+      assert.equal(tr.reason, `Nothing wired to ELVIS AI ${i}+`);
+    }
+  }
+
+  // 13c. Single-ended fallback using column D (e.g., ELV_5D, ELV_7D..ELV_15D)
+  {
+    const wires = [...baseWires];
+    for (let i = 2; i <= 7; i += 1) {
+      const ch = ELVIS_AI_CHANNELS[i];
+      wires.push({ id: `w_se_${i}`, holeA: `ELV_${ch.posRow}D`, holeB: 'c10', colorName: 'Blue' });
+    }
+    const conn = analyzeCircuit(bb, placedParts, wires, CATALOG);
+    const sim = solveTransientCircuit({
+      breadboard: bb,
+      connectivity: conn,
+      placedParts,
+      wires,
+      catalogMap: CATALOG,
+      simConfig: { powered: true, fgen: { enabled: true, frequencyHz: 1592, amplitudeVpp: 2.0 } },
+      totalDurationSec: 0.002,
+      numSamples: 200
+    });
+    for (let i = 2; i <= 7; i += 1) {
+      const tr = sim.getChannelTrace({ type: `AI${i}` });
+      assert.equal(tr.valid, true, `AI${i} single-ended should be valid`);
+      assert.equal(tr.singleEndedFallback, true, `AI${i} should report singleEndedFallback`);
+      const m = computeWaveformMetrics(tr.samples, sim.dt);
+      assertApprox(m.vpp, 2.0, 0.15, `AI${i} single-ended Vpp`);
+    }
+  }
+
+  // 13d. Differential measurement across R1 for each channel AI 2-AI 7
+  for (let i = 2; i <= 7; i += 1) {
+    const ch = ELVIS_AI_CHANNELS[i];
+    const wires = [
+      ...baseWires,
+      { id: `w_p_${i}`, holeA: `ELV_${ch.posRow}B`, holeB: 'c10', colorName: 'Blue' },
+      { id: `w_n_${i}`, holeA: `ELV_${ch.negRow}C`, holeB: 'c14', colorName: 'Green' }
+    ];
+    const conn = analyzeCircuit(bb, placedParts, wires, CATALOG);
+    const sim = solveTransientCircuit({
+      breadboard: bb,
+      connectivity: conn,
+      placedParts,
+      wires,
+      catalogMap: CATALOG,
+      simConfig: { powered: true, fgen: { enabled: true, frequencyHz: 1592, amplitudeVpp: 2.0 } },
+      totalDurationSec: 0.002,
+      numSamples: 200
+    });
+    const tr = sim.getChannelTrace({ type: ch.id });
+    assert.equal(tr.valid, true, `${ch.id} differential should be valid`);
+    assert.equal(tr.singleEndedFallback, false, `${ch.id} differential singleEndedFallback=false`);
+    const m = computeWaveformMetrics(tr.samples, sim.dt);
+    assertApprox(m.vpp, 1.414, 0.12, `${ch.id} differential across R at fc`);
+  }
+
+  // 13e. Floating AI <n>- returns floating-net error
+  {
+    const wires = [
+      ...baseWires,
+      { id: 'w_ai5p', holeA: 'ELV_11A', holeB: 'c10', colorName: 'Blue' },
+      { id: 'w_ai5n', holeA: 'ELV_12A', holeB: 'a55', colorName: 'Green' }
+    ];
+    const conn = analyzeCircuit(bb, placedParts, wires, CATALOG);
+    const sim = solveTransientCircuit({
+      breadboard: bb,
+      connectivity: conn,
+      placedParts,
+      wires,
+      catalogMap: CATALOG,
+      simConfig: { powered: true, fgen: { enabled: true, frequencyHz: 1592, amplitudeVpp: 2.0 } },
+      totalDurationSec: 0.002,
+      numSamples: 120
+    });
+    const tr = sim.getChannelTrace({ type: 'AI5' });
+    assert.equal(tr.valid, false);
+    assert.match(tr.reason, /AI 5- is connected to a floating net/);
+  }
+});
+
+
 
 
 

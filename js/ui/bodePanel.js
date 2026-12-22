@@ -4,8 +4,20 @@
  */
 
 import { createDefaultBodeConfig } from '../sim/acSolver.js';
+import { ELVIS_AI_CHANNELS } from '../sim/circuitElements.js';
 import { clamp } from '../sim/linearAlgebra.js';
 import { createRunStopFooter, formatFrequency } from './elvismxControls.js';
+
+export const BODE_INPUT_SOURCES = Object.freeze([
+  ...ELVIS_AI_CHANNELS.map((ch) => Object.freeze({ value: ch.id, label: `ELVIS ${ch.label}` })),
+  Object.freeze({ value: 'FGEN', label: 'ELVIS FGEN' }),
+  Object.freeze({ value: 'PROBE', label: 'Board Probe' })
+]);
+
+export const BODE_OUTPUT_SOURCES = Object.freeze([
+  ...ELVIS_AI_CHANNELS.map((ch) => Object.freeze({ value: ch.id, label: `ELVIS ${ch.label}` })),
+  Object.freeze({ value: 'PROBE', label: 'Board Probe' })
+]);
 
 const BODE_TAB_ICON_SVG = `
   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -199,6 +211,13 @@ export function createBodeInstrument({ callbacks = {} } = {}) {
     const ptsOptsHtml = PTS_PER_DEC_OPTIONS.map(
       (pts) => `<option value="${pts}">${pts}</option>`
     ).join('');
+    const buildSourceOptionsHtml = (sources, selectedVal) =>
+      sources
+        .map(
+          (src) =>
+            `<option value="${src.value}"${src.value === selectedVal ? ' selected' : ''}>${src.label}</option>`
+        )
+        .join('');
 
     containerEl.innerHTML = `
       <section class="elvis-sfp elvis-bode" aria-label="NI ELVISmx Bode Analyzer">
@@ -265,9 +284,7 @@ export function createBodeInstrument({ callbacks = {} } = {}) {
                   <span>Input (Stimulus / Ref)</span>
                   <div class="elvis-scope-source-row">
                     <select class="elvis-select-compact" data-bode-in-source aria-label="Bode Input Source">
-                      <option value="AI0">ELVIS AI 0</option>
-                      <option value="FGEN">ELVIS FGEN</option>
-                      <option value="PROBE">Board Probe</option>
+                      ${buildSourceOptionsHtml(BODE_INPUT_SOURCES, config.inputSource)}
                     </select>
                     <button type="button" class="elvis-pick-btn" data-bode-in-pick hidden>📌 Pick</button>
                   </div>
@@ -276,9 +293,7 @@ export function createBodeInstrument({ callbacks = {} } = {}) {
                   <span>Output (Response)</span>
                   <div class="elvis-scope-source-row">
                     <select class="elvis-select-compact" data-bode-out-source aria-label="Bode Output Source">
-                      <option value="AI1">ELVIS AI 1</option>
-                      <option value="AI0">ELVIS AI 0</option>
-                      <option value="PROBE">Board Probe</option>
+                      ${buildSourceOptionsHtml(BODE_OUTPUT_SOURCES, config.outputSource)}
                     </select>
                     <button type="button" class="elvis-pick-btn" data-bode-out-pick hidden>📌 Pick</button>
                   </div>
@@ -398,7 +413,7 @@ export function createBodeInstrument({ callbacks = {} } = {}) {
     els.stopSelect.value = String(stopVal);
     els.ptsSelect.value = String(ptsVal);
 
-    els.inSource.value = config.inputSource === 'AI1' ? 'AI0' : config.inputSource;
+    els.inSource.value = config.inputSource;
     els.outSource.value = config.outputSource === 'FGEN' ? 'AI1' : config.outputSource;
 
     const isInputProbing =

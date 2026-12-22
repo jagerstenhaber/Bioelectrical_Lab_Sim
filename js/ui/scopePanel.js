@@ -17,6 +17,7 @@ import {
   computeWaveformMetrics,
   findTriggerIndex
 } from '../sim/linearAlgebra.js';
+import { ELVIS_AI_CHANNELS } from '../sim/circuitElements.js';
 
 const SCOPE_TAB_ICON_SVG = `
   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -26,15 +27,14 @@ const SCOPE_TAB_ICON_SVG = `
 `;
 
 export const SCOPE_SOURCES = Object.freeze([
-  { value: 'AI0', label: 'ELVIS AI 0' },
-  { value: 'AI1', label: 'ELVIS AI 1' },
-  { value: 'FGEN', label: 'ELVIS FGEN' },
-  { value: 'AO0', label: 'ELVIS AO 0 (ARB)' },
-  { value: 'AO1', label: 'ELVIS AO 1 (ARB)' },
-  { value: 'PROBE', label: 'Board Probe' }
+  ...ELVIS_AI_CHANNELS.map((ch) => Object.freeze({ value: ch.id, label: `ELVIS ${ch.label}` })),
+  Object.freeze({ value: 'FGEN', label: 'ELVIS FGEN' }),
+  Object.freeze({ value: 'AO0', label: 'ELVIS AO 0 (ARB)' }),
+  Object.freeze({ value: 'AO1', label: 'ELVIS AO 1 (ARB)' }),
+  Object.freeze({ value: 'PROBE', label: 'Board Probe' })
 ]);
 
-const VALID_SOURCES = new Set(['AI0', 'AI1', 'FGEN', 'AO0', 'AO1', 'PROBE']);
+const VALID_SOURCES = new Set(SCOPE_SOURCES.map((s) => s.value));
 const VALID_COUPLINGS = new Set(['DC', 'AC']);
 const VALID_TRIG_SOURCES = new Set(['CH0', 'CH1', 'AUTO']);
 const VALID_TRIG_SLOPES = new Set(['rising', 'falling']);

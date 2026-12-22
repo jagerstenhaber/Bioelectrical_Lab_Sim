@@ -9,7 +9,11 @@ import { solveBodeSweep, createDefaultBodeConfig } from '../sim/acSolver.js';
 import { createDefaultEmgConfig } from '../sim/emgModel.js';
 import { createDefaultPulseOxConfig } from '../sim/ppgModel.js';
 import { createDefaultArbConfig } from '../sim/arbModel.js';
-import { hasTimeVaryingStimulus, getSlowestStimulusFreqHz } from '../sim/circuitElements.js';
+import {
+  getElvisAiChannel,
+  hasTimeVaryingStimulus,
+  getSlowestStimulusFreqHz
+} from '../sim/circuitElements.js';
 import { computeWaveformMetrics, createDefaultFgenConfig } from '../sim/linearAlgebra.js';
 import { LAB_PRESETS, buildPresetCircuit } from '../presets.js';
 import { createStarterCircuit } from '../persistence.js';
@@ -850,13 +854,10 @@ export class BenchController {
 
     const checkChannelWiredToFgen = (chCfg) => {
       if (!chCfg.enabled) return false;
-      if (breadboard.elvisMode && chCfg.source === 'AI0') {
-        const ai0Net = connectivity.getNetForHole('ELV_1A');
-        return Boolean(ai0Net && fgenNets.has(ai0Net.id));
-      }
-      if (breadboard.elvisMode && chCfg.source === 'AI1') {
-        const ai1Net = connectivity.getNetForHole('ELV_3A');
-        return Boolean(ai1Net && fgenNets.has(ai1Net.id));
+      const aiCh = breadboard.elvisMode ? getElvisAiChannel(chCfg.source) : null;
+      if (aiCh) {
+        const aiNet = connectivity.getNetForHole(aiCh.posHole);
+        return Boolean(aiNet && fgenNets.has(aiNet.id));
       }
       if (chCfg.source === 'PROBE' && chCfg.probeHole) {
         const pNet = connectivity.getNetForHole(chCfg.probeHole);
